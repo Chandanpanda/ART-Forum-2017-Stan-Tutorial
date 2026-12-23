@@ -169,7 +169,10 @@ Nearly all the time of `measure` goes into pixels nobody asked about, so
 `quick.py` looks at the whole view roughly and at the places that are asked for
 exactly, in the pictures as they were taken. A look takes 0.1 s and each place
 asked for 0.04 s, on one core of the computer this was written on. **It has not
-been timed on a Pi, or run with real cameras.**
+been timed on a Pi, or run with real cameras.** It has been run through what a Pi
+runs between the two, Picamera2 0.3.39 and libcamera 0.7.0, with two pretend
+cameras at the far end: the board, the walk, the ranges, a cable pulled and put back
+(`scripts/stereo/pretend`).
 
 | a finger on | answered | what is said of it |
 |---|---|---|
@@ -189,6 +192,7 @@ Description=Stereo camera
 [Service]
 User=$USER
 WorkingDirectory=$PWD
+ExecStartPre=+/sbin/ip route replace 239.255.255.250 dev lo
 ExecStart=/usr/bin/python3 -m stereo.field live
 Restart=always
 RestartSec=5
@@ -210,6 +214,12 @@ open `http://10.42.0.1:8000`. The phone will say that this Wi-Fi has no internet
 Stay on it, and turn mobile data off if the page does not come. What is wrong with
 the cameras, a loose cable say, is said on the page. `sudo systemctl stop camera`
 gives them back to the other commands.
+
+The `ExecStartPre` line is for the two cameras. libcamera keeps them in step by
+messages that travel over whatever network there is, and the Pi's own Wi-Fi does not
+carry them; this keeps them inside the Pi. It also keeps them from a second such
+camera on the same Wi-Fi: in the rehearsal two of them put each other out of step,
+and one was left with a quarter of its pictures.
 
 `pmf disable` keeps it to WPA2. NetworkManager offers WPA3 as well unless told not
 to, and some iPhones then do not join. A Pi that has never been on a Wi-Fi has its
@@ -268,6 +278,12 @@ Each of these passed something before it failed something better:
 - **A Camera Module 3 left alone is focused a metre off**, and a point 100 m away is
   then a disc nine pixels wide. Found in libcamera's source, before anyone had
   pointed one anywhere.
+- **Outdoors the two cameras would never have been in step**, and indoors it would
+  have waited 100 s before it said a word: the messages that do it had no way to go,
+  and libcamera calls two cameras in step only after a thousand pictures. A loose
+  cable would have stopped everything without a word. The stand-in the checks had for
+  the cameras was in step at once and never stopped, so it could not have shown any of
+  this. Reading libcamera did, and it now goes wrong as the real one does.
 - **A finger on the board's edge** did not stop it being found, one time in four. The
   corners under it were guessed, up to 20 px out. The ones that far from what all the
   others say are left out now.
@@ -330,6 +346,10 @@ motor on its lens that could move it.
   capture, bench, walk, known, measure, sharp and drift by themselves.
 - `scene.py`: the renderer all of it is tried on.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
+
+`scripts/stereo/pretend/` has two cameras that are not there, for libcamera to be
+built with, and `rehearse.py`, which takes `field/` through all that can go wrong with
+them. Building it takes ten minutes and Linux, so it is not one of the checks.
 
 `scripts/stereo/road_evidence.py` fetches its footage. **It is licensed for
 non-commercial use (CC BY-NC-SA 4.0)**: evidence for deciding what to build.

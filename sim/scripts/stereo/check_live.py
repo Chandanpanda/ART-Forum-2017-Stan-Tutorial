@@ -22,9 +22,11 @@ and live.py's page against a browser.
       wrong said in words, and rest when nobody is looking
   10  the walk at the press of a button, from the warning to a calibration
       that is right.  Must fail: pressing it and standing still
-  11  the right camera is told the left one's exposure, one that can focus is
-      set to far away, and what is wrong with them is said on the page (on a
-      stand-in for Picamera2: it says nothing about real ones)
+  11  the cameras: the right one is told the left one's exposure, one that can
+      focus is set to far away, a pair not taken at one moment is taken again,
+      word gets from one to the other, and what is wrong with them, a cable
+      that works loose too, is said on the page (on a stand-in for Picamera2,
+      which goes wrong the way the real one does in pretend/rehearse.py)
   12  the page, in a browser the size of a phone, where there is one
   13  from nothing: no calibration, cameras plugged in the wrong way round, and
       someone holding a bent board up as they are told: first the board, then
@@ -37,6 +39,7 @@ and live.py's page against a browser.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +49,7 @@ import time
 import types
 import urllib.error
 import urllib.request
+from dataclasses import replace
 
 from common import (BASELINE, BOARD, H, Report, SQUARE, W, camera, corners, cv2, drift, held_up, lens_error, match, np, parallel, place, scene,
                     sheet_shot, shot, spread, step, tracks)
@@ -192,12 +196,19 @@ def by_geometry(rig, belief):
 
 def drifted(job):
     """One pair believed by a rig that has moved since: (how many points it
-    still finds; what it sees of the movement, px; what there is to see)."""
-    seed, (L, R) = job
+    still finds; what it sees of the movement, px; what it would see of it at
+    those points if it matched them perfectly)."""
+    (where, k), seed, (L, R) = job
     truth, _ = camera(SEED)
     belief = drift.drifted(truth, drift.Drift(), np.random.default_rng(7000 + seed))
     look = quick.Quick(belief, tasks.d_max(belief)).look(L, R)
-    return len(look.m.u), look.shift_px, by_geometry(truth, belief)[1]
+    m = look.m
+    x, y = belief.norm(m.u, m.v)
+    left = belief.to_raw(x, y, x, y)[:2]
+    x, y = truth.from_raw(*left, *left)[:2]
+    right = truth.to_raw(x, y, x - true_disparity(where, k, truth, truth, *truth.pix(x, y)) / truth.f, y)[2:]
+    _, yl, _, yr = belief.from_raw(*left, *right)
+    return len(m.u), look.shift_px, quick.out_of_line(belief, replace(m, e=(yr - yl) * belief.f))[1]
 
 
 # ================================================================ THE BROWSER
@@ -352,6 +363,14 @@ def the_server(ps, at, truth):
         still = a.live.kept[-1].id == n
         s = a.get(after=n)
         check("page: it rests when nobody is looking, and wakes (9)", still and s["id"] > n, "%d then %d" % (n, s["id"]))
+        first = live.server(a.live, 0)
+        try:
+            live.serve(at("truth.json"), at("walk"), None, tasks.NEAREST, None, first.server_address[1], None, print=lambda s: None)
+            said = "nothing"
+        except RuntimeError as e:
+            said = str(e)
+        first.server_close()
+        check("page: started twice, the second time says so (9)", "running already" in said, said)
     finally:
         a.close()
         live.IDLE_S = keep
@@ -447,8 +466,9 @@ def from_nothing(ps, at, truth, built, views):
 # ================================================================ THE CAMERAS
 def stand_in(log, found=(2,), model="imx219", old=False):
     """Modules with the names capture.py imports from Picamera2 and libcamera,
-    and cameras that note what they are told.  found: how many there are, each
-    time that is asked, and from then on; old: before SyncMode."""
+    and cameras that note what they are told and go wrong as the real ones do
+    (pretend/rehearse.py has those).  found: how many there are, each time
+    that is asked, and from then on; old: before SyncMode."""
     found = list(found)
 
     class Request:
@@ -469,9 +489,13 @@ def stand_in(log, found=(2,), model="imx219", old=False):
         sensor_resolution = (3280, 2464)
         camera_controls = dict({} if old else {"SyncMode": None}, FrameDurationLimits=(23895, 11767556, None), **{"LensPosition": None} if model == "imx708" else {})
         open, begun = set(), []
+        silent, dead, busy = set(), set(), set()                          # whose cable is loose, before it is started and while it runs; what others use
+        late = []                                                         # s, the next pictures of the right one after the left one's
 
         def __init__(self, k):
-            self.k, self.exposure = k, 5000
+            if k in self.busy:
+                raise RuntimeError("Camera __init__ sequence did not complete.") from RuntimeError("Failed to acquire camera: Device or resource busy")
+            self.k, self.exposure, self.lost = k, 5000, False
             self.open.add(k)
 
         @staticmethod
@@ -486,23 +510,28 @@ def stand_in(log, found=(2,), model="imx219", old=False):
             self.size = c["size"]
 
         def start(self):
+            if self.k in self.dead:
+                raise RuntimeError("Failed to start camera: Remote I/O error")
+
+        def cancel_all_and_flush(self):
             pass
 
         def close(self):
             self.open.remove(self.k)
 
-        def capture_sync_request(self, wait):
-            return Request(self, 0)
-
         def capture_request(self, wait, flush):
             self.exposure += 100 if self.k == 0 else 0                    # it is getting darker
-            return Request(self, 1000 * self.k)
+            return Request(self, flush + (int(1e9 * self.late.pop(0)) if self.k and self.late else 1000 * self.k))
 
-        def wait(self, j):
-            return j
-
-        def capture_metadata(self):
+        def capture_metadata(self, wait):
             return Request(self, 0).get_metadata()
+
+        def wait(self, job, timeout):
+            if self.k in self.silent or self.lost:
+                self.lost = True                                          # libcamera gives it up for good: it has to be opened again
+                time.sleep(timeout)
+                raise TimeoutError
+            return job
 
         def set_controls(self, c):
             log.append((self.k, c))
@@ -516,61 +545,125 @@ def stand_in(log, found=(2,), model="imx219", old=False):
 def the_cameras(at):
     """11"""
     from stereo.field import capture
+
+    def plugged_in(log=None, **kw):
+        them = stand_in([] if log is None else log, **kw)
+        sys.modules.update(them)
+        return them["picamera2"].Picamera2
+
+    def said(f, *a, **kw):
+        try:
+            f(*a, **kw)
+        except RuntimeError as e:
+            return str(e)
+        return ""
+
+    ways, capture.heard, capture.STUCK_S = networks(capture), lambda: True, 0.2
+    if ways is None:
+        print("  --   cameras: whether word gets from one to the other (11): not tried, only Linux as root can take its network away")
+    else:
+        check("cameras: with no network word does not get from one to the other, and what it then says to type puts that right (11)", ways == [False, True], str(ways))
+
     told = {}
     for hold in (True, False):
         log = []
-        sys.modules.update(stand_in(log))
+        plugged_in(log)
         cams = capture.Cameras(size=(W, H), settle_s=0.0, hold=hold)
         for _ in range(3):
             L, R, meta = cams.pair()
         cams.close()
         told[hold] = [(k, c["ExposureTime"], c["AeEnable"]) for k, c in log], L.shape, meta["exposure_us"]
-    for name in ("picamera2", "libcamera"):
-        del sys.modules[name]
     log = []
-    sys.modules.update(stand_in(log))
+    plugged_in(log)
     cams = capture.Cameras(shrink=2, settle_s=0.0, hold=False)
     cams.swap()
     log.clear()
     meta = [cams.pair()[2] for _ in range(2)]
     cams.close()
-    for name in ("picamera2", "libcamera"):
-        del sys.modules[name]
     check("cameras: swapped, the other one is the left one and finds the exposure (11)",
           [m["cameras"] for m in meta] == [(1, 0)] * 2 and [k for k, _ in log] == [0, 0] and cams.size == (1640, 1232)
           and meta[0]["readout_us"] == 23895, "%s, told %s" % (meta[-1], log))
-    check("cameras: held, both are given one exposure and left with it (11)", told[True][0] == [(0, 5000, False), (1, 5000, False)] and told[True][1] == (H, W),
+    check("cameras: held, both are given one exposure and left with it (11)", told[True][0] == [(0, 5100, False), (1, 5100, False)] and told[True][1] == (H, W),
           str(told[True]))
     check("cameras: looking about, the left is left to find it and the right is told each time (11)",
-          told[False][0] == [(1, 5000, False), (1, 5100, False), (1, 5200, False), (1, 5300, False)] and told[False][2] == 5300, str(told[False]))
+          told[False][0] == [(1, 5100, False), (1, 5200, False), (1, 5300, False), (1, 5400, False)] and told[False][2] == 5400, str(told[False]))
 
     focus = {}
     for model in ("imx219", "imx708"):
-        them = stand_in([], model=model)
-        sys.modules.update(them)
+        them = plugged_in(model=model)
         capture.Cameras(shrink=2, settle_s=0.0).close()
-        focus[model] = [(c.get("AfMode"), c.get("LensPosition")) for c in them["picamera2"].Picamera2.begun]
+        focus[model] = [(c.get("AfMode"), c.get("LensPosition")) for c in them.begun]
     check("cameras: one that can focus is set to far away, and one that cannot is not asked to (11)",
           focus == dict(imx219=[(None, None)] * 2, imx708=[("by hand", 0.0)] * 2), str(focus))
-    them = stand_in([], old=True)
-    sys.modules.update(them)
-    try:
-        said = str(capture.Cameras(settle_s=0.0))
-    except RuntimeError as e:
-        said = str(e)
-    check("cameras: when they cannot be started they are let go of (11)", "update" in said and not them["picamera2"].Picamera2.open, said)
 
-    sys.modules.update(stand_in([], found=(1, 1, 2)))
+    # out of step to begin with; then again while it runs; then for good
+    them = plugged_in()
+    them.late[:] = [0.04, 0.02, -0.0003]
+    cams = capture.Cameras(settle_s=0.0)
+    left = len(them.late)
+    them.late[:] = [0.0003]
+    apart = [cams.pair()[2]["apart_us"] for _ in range(2)]
+    them.late[:] = [0.05] * 10 ** 5
+    t0 = time.monotonic()
+    never = said(cams.together, 0.1)
+    took = time.monotonic() - t0
+    capture.heard = lambda: False
+    nowhere = said(cams.together, 0.0)
+    cams.close()
+    check("cameras: a pair not taken at one moment is taken again, and that they stay apart is said, and why (11)",
+          left == 0 and np.allclose(apart, 1.0) and never.startswith("the two cameras are 50.0 ms apart") and took < 1.0 and "ip route add" in nowhere,
+          "%s us; %r after %.1f s; %r" % (apart, never, took, nowhere))
+    none = said(capture.Cameras, settle_s=0.0), len(them.open)
+    capture.heard = lambda: True
+    check("cameras: with no way for word between them they are not started (11)", none == (capture.NOWHERE, 0), str(none))
+
+    said_of = {}
+    for what, kw, wrong in (("old", dict(old=True), {}), ("busy", {}, dict(busy=1)), ("dead", {}, dict(dead=1))):
+        them = plugged_in(**kw)
+        for name, k in wrong.items():
+            getattr(them, name).add(k)
+        said_of[what] = said(capture.Cameras, settle_s=0.0), len(them.open)
+    check("cameras: when they cannot be started that is said, and they are let go of (11)",
+          [said_of[k] == (said_of[k][0], 0) and w in said_of[k][0] for k, w in (("old", "update"), ("busy", "1 will not open: Failed to acquire camera"), ("dead", "connector 1"))]
+          == [True] * 3, str(said_of))
+
+    them = plugged_in(found=(1, 1, 2))
     a = Asking(at("none/rig.json"), [], someone=lambda: capture.Cameras(shrink=2, settle_s=0.0, hold=False))
     try:
         s = a.get()
         t = a.until(lambda t: "jpg" in t, 20.0)
         check("cameras: with one of them missing the page is there, and says so until it is not (11)",
               s["trouble"].startswith("1 of the two cameras found") and not t["trouble"] and t["bench"]["state"] == "ask", s["trouble"])
+        loose = {}
+        for which in ((1,), (0,), (0, 1)):
+            them.silent.update(which)
+            loose[which] = a.until(lambda t: t["trouble"])["trouble"]
+            them.silent.clear()
+            a.until(lambda t: not t["trouble"] and "jpg" in t)
+        check("cameras: a cable that works loose is said to have, on the page, and it goes on once it is back (11)",
+              ["connector 1" in loose[1,], "connector 0" in loose[0,], "either" in loose[0, 1]] == [True] * 3, str(loose))
     finally:
         a.close()
     for name in ("picamera2", "libcamera"):
         del sys.modules[name]
+
+
+def networks(capture):
+    """Whether capture.heard says word gets round on a computer that has no
+    network, and on the same one once what it says to type has been typed;
+    None if this one cannot be tried."""
+    typed = re.search(r"sudo (ip route .*?)  ", capture.NOWHERE)[1]
+    said = []
+    for first in ("true", typed):
+        try:
+            p = subprocess.run(["unshare", "-n", "sh", "-c", 'ip link set lo up && %s && exec "$0" -c "from stereo.field import capture; print(capture.heard())"' % first,
+                                sys.executable], cwd=os.path.join(HERE, "..", ".."), capture_output=True, text=True, timeout=30)
+        except OSError:
+            return None
+        if p.returncode:
+            return None
+        said.append(p.stdout.strip() == "True")
+    return said
 
 
 def in_a_browser(script, a, keep):
@@ -717,10 +810,10 @@ def main():
     f = truth.f / 1000                                                 # px a mrad
     check("a nod of 1 mrad and a turn of 2 are seen for what they are, and standing still is not (7)",
           abs(said[0] / f - 1) < 0.1 and abs(said[1] / f - 2) < 0.2 and still < 0.05, "%.2f mrad and %.2f, against %.3f px at rest" % (said[0] / f, said[1] / f, still))
-    D = np.array(parallel(drifted, [(s, shots[0]) for s in range(24)]))
+    D = np.array(parallel(drifted, [(VIEWS[0], s, shots[0]) for s in range(24)]))
     check("after moving as drift.py says it may, however far, it finds its points and sees what there is to see (7)",
-          D[:, 0].min() > 0.5 * len(got[0]["look"]) and np.all(np.abs(D[:, 1] - D[:, 2]) < np.maximum(0.4, 0.2 * D[:, 2])),
-          "%d points at the least and %d typically, against %d unmoved; %.1f px typically and up to %.1f, never more than %.2f from what it is" % (
+          D[:, 0].min() > 0.5 * len(got[0]["look"]) and np.all(np.abs(D[:, 1] - D[:, 2]) < quick.CALIBRATION_FLOOR_PX),
+          "%d points at the least and %d typically, against %d unmoved; %.1f px typically and up to %.1f, never more than %.2f from a perfect look at them" % (
               D[:, 0].min(), np.median(D[:, 0]), len(got[0]["look"]), np.median(D[:, 1]), D[:, 1].max(), np.abs(D[:, 1] - D[:, 2]).max()))
     rng = np.random.default_rng(0)
     e, s = np.array([by_geometry(truth, drift.drifted(truth, drift.Drift(), rng)) for _ in range(600)]).T

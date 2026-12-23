@@ -4,7 +4,8 @@
     python3 -m stereo.field live --from walk1          # on anything, as a rehearsal
 
 NOT YET RUN ON HARDWARE, any more than capture.py, where its pictures come
-from.  Played from a folder it is tested, the page included (check_live).
+from.  Played from a folder it is tested, the page included (check_live), and
+once with the Pi's camera software under it (pretend/rehearse.py).
 
 One thread takes a pair, looks at it (quick.py) and puts it up.  Each browser
 asks for the next one after the one it has, and says which part of the view it
@@ -449,7 +450,10 @@ def serve(rig_path, folder, out, nearest, shrink, port, which, print=print):
             size = None
             shrink = shrink or 2
         live = Live(rig_path, lambda: Cameras(*(which or (rig.cameras if rig else (0, 1))), size=size, shrink=shrink, hold=False), out, nearest, print=print)
-    web = server(live, port)
+    try:
+        web = server(live, port)
+    except OSError as e:
+        raise RuntimeError("port %d: %s.  Is this running already?  Where it starts with the Pi,  sudo systemctl stop camera  stops it" % (port, e.strerror))
     looking = threading.Thread(target=live.run, daemon=True)
     print("On a phone on the same Wi-Fi, open  %s\nAnyone on that Wi-Fi can.  Ctrl-C stops it." % "  or  ".join(addresses(port)))
     if rig is None:

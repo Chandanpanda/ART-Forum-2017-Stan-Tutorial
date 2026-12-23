@@ -89,6 +89,24 @@ PI_SOCKETS, PI_SOCKET_APART, PI_SOCKET_UP = (51.0, 10.0), 7.2, 5.6      # the mi
 PLUG_MM = 13.0                     # a USB-C plug with a bend in it, from the Pi's edge down [VERIFY]; a straight one and its cable want 35
 
 
+def carried(path, way, facing):
+    """Where the contacts of a flat cable face when it has gone along `path`,
+    (n, 3), having left along `way` with them facing `facing`.  A bend carries
+    them round; a fold, which turns the cable within its own plane, turns it
+    over."""
+    way, facing = np.array(way, float), np.array(facing, float)
+    for leg in np.diff(path, axis=0):
+        if leg.any():
+            new = leg / np.linalg.norm(leg)
+            if abs(new @ np.cross(way, facing)) > sqrt(0.5):
+                facing = -facing
+            else:
+                c = np.cross(way, new)
+                facing = facing + np.cross(c, facing) + np.cross(c, np.cross(c, facing)) / (1 + way @ new)
+            way = new
+    return facing
+
+
 # ============================================================== WHAT IS LAID
 @dataclass(frozen=True)
 class Rod:
@@ -113,6 +131,8 @@ class FirstBar(Design):
     the cameras look, z up, the triangle's middle on the axis."""
     bays:   int = 0                # to a face, and even: a face ends as it began
     d_rung: float = 0.0            # mm, the rods the cameras stand on
+
+    LEAVES = (0, 1, 0), (-1, 0, 0)                                            # how a cable leaves the Pi: which way, and where its contacts face
 
     # -------------------------------------------------------- how it is chosen
     @staticmethod
@@ -349,7 +369,7 @@ class FirstBar(Design):
         """(12,) N and Nm at the two ends of a member, in its own axes."""
         R, L = frame.local_axes(m.nodes[q.i], m.nodes[q.j])
         s = q.section
-        K = frame.stiffness_local(q.material.E, q.material.G, s.A, s.Iy, s.Iz, s.J, L, q.pinned)
+        K = frame.stiffness_local(q.material.E, q.material.G, s.A, s.Iy, s.Iz, s.J, L, q.pinned, s.shear)
         return K @ frame.transform(R) @ u[np.r_[m.dofs(q.i), m.dofs(q.j)]]
 
     def breaks_at(self, m=None):
@@ -511,18 +531,8 @@ class FirstBar(Design):
         """Which way the contacts face where a cable reaches its camera, if it
         has them on one side of it at both ends: 1 is towards the board, where
         they belong, and -1 is away from it.  At the Pi they face the network
-        socket.  A bend carries them round; a fold turns the cable over."""
-        way, facing = np.array([0, 1.0, 0]), np.array([-1.0, 0, 0])
-        for leg in np.diff(self.ribbon(side), axis=0):
-            if leg.any():
-                new = leg / np.linalg.norm(leg)
-                if abs(new @ np.cross(way, facing)) > sqrt(0.5):
-                    facing = -facing
-                else:
-                    c = np.cross(way, new)
-                    facing = facing + np.cross(c, facing) + np.cross(c, np.cross(c, facing)) / (1 + way @ new)
-                way = new
-        return int(np.sign(facing[Y]))
+        socket."""
+        return int(np.sign(carried(self.ribbon(side), *self.LEAVES)[Y]))
 
     def half_twist(self, side):
         """mm of its length a cable loses to half a twist on its straight way

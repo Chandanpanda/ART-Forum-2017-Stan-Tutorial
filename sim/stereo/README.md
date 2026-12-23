@@ -92,6 +92,63 @@ and plastic three to ten times off as well. What came out that no ruler says:
 - **The power cable needs a plug with a bend in it.** Under the Pi there are
   21 mm when the bar stands on a table.
 
+## Why not one tube, and the bar with two
+
+![Two carbon tubes, one behind the other, through three orange printed blocks: a camera standing on each of the outer two, the Pi lying on the middle one](tubebar.png)
+
+The first thing anybody asks. `bars.py` puts the same two cameras, as far apart, on
+what else is sold by the metre, any way up and with the sun on one side:
+
+| a plain bar | weight with the cameras | 1 σ at 100 m, lens soft / sharp | the bar, robu.in |
+|---|---|---|---|
+| the truss at the top | 64 g | 1.9 / 1.05 m | |
+| carbon tube 16 × 14, wound | 99 g | 14.8 / 14.7 m | ₹1,259 |
+| carbon tube 12 × 10, pultruded | 79 g | 5.7 / 5.4 m | ₹1,249 for two |
+| carbon tube 20 × 16, pultruded | 191 g | 2.8 / 2.2 m | ₹2,939 |
+| aluminium profile 20 × 20 | 491 g | 4.4 / 4.1 m | ₹459 |
+| aluminium square tube 25 × 1.5 | 391 g | 3.1 / 2.6 m | |
+| pine batten 25 × 25 | 297 g | 28 m | |
+| PVC pipe 32 | 280 g | 379 m | |
+
+It is the sun, mostly. The side it shines on grows, and the bar bows. A wound tube
+bows because fibres that run round it do not stop it growing (half of them are taken
+to: the shop does not say), wood because it does not carry the warmth to the other
+side. Aluminium does, and hardly bows; it sags, and that turns the cameras whenever
+the bar is held another way up.
+
+Two tubes, one behind the other, can only bow if one of them grows longer than the
+other, and a tube whose fibres all run along it hardly grows. `tubebar.py` is that:
+the pair for ₹1,249, as they come, in three printed blocks that need no supports.
+
+| | the truss glued at a table | two tubes in three blocks |
+|---|---|---|
+| to make | 45 pieces to cut, 49 ties, six printed parts and four stands | nothing to cut, eight rings to glue, three printed blocks |
+| between the lenses | 0.92 m | 0.89 m |
+| weight, without a computer | **77 g** | 171 g |
+| parts, robu.in | ₹6,189 | ₹6,043 |
+| 1 σ at 100 m, lens soft / sharp | 2.0 m / 1.1 m | 2.0 m / 1.1 m |
+| push on one camera: along, fore and aft, up and down | 24, 4.2, 2.3 kg | 6.1, 2.8, 5.8 kg |
+| a fingertip on one rod or tube | 1.4 kg | **32 kg** |
+
+So the tubes are the bar to begin with, and the truss is for where 94 g matter.
+
+```
+python3 sim/scripts/stereo/check_tubebar.py -v          # half a minute: does it fit, hold still and hold
+python3 sim/scripts/stereo/tubebar_cad.py FOLDER        # the bar as a 3D design, and how to make it step by step
+```
+
+What came out here:
+
+- **The cameras stand just halfway between the tubes.** A block that a camera warms
+  pushes the tubes apart and bends, one way in front of the middle and the other way
+  behind. Beside the back tube, where a cable has more room, a camera's own warmth
+  would turn it by 0.34 px. Halfway it is 0.001.
+- **Under the Pi is a hollow beam, not a floor.** Lifting one camera twists the
+  middle block. A floor as thick as its walls would break at 0.3 kg, the beam takes 7.
+- **It sags like any two tubes,** 0.44 px at the edge of the picture, but that rolls
+  one camera against the other, which can be seen and is taken out.
+- **One cable needs half a twist** here too. A straight power plug goes in.
+
 ## What else there is
 
 From the first page of each of robu.in's two lists on 2026-12-23 (`parts.py`
@@ -360,7 +417,10 @@ Each of these passed something before it failed something better:
 
 ## What to measure first
 
-One stiff bar of any kind, two of the same camera, an afternoon. Both runs of
+A bar, two of the same camera, an afternoon. The bar with two tubes is the quickest
+that is good enough to keep. The aluminium profile will do if it stays the same way
+up: the sun then moves it by 0.8 m at 100 m, less than the walk leaves. Wood and
+plastic pipe will not do, not even for an afternoon. Both runs of
 Camera Module 2 are in the shops at once until about January 2027, with
 different sensors (IMX219 and IMX355, Raspberry Pi's PCN 62): **a pair must be
 two of the same**, and a mixed one is refused. Two Camera Module 3 will do for
@@ -382,6 +442,7 @@ motor on its lens that could move it.
 - `design.py`, `chosen.py`: how a camera is chosen, and the one that was.
 - `firstbar.py`, `printed.py`: the first bar, joint by joint, and the plates,
   brackets and stands printed for it.
+- `bars.py`, `tubebar.py`: what a plain bar would do instead, and the bar with two tubes.
 - `rig.py`: two lenses, where they are, and 21 numbers for what has moved.
 - `match.py`: the same point in both pictures.
 - `quick.py`: the same, fast enough to look through, and what is under a finger.
@@ -394,6 +455,7 @@ motor on its lens that could move it.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
 - `firstbar.png`: the first bar's 3D design, as `scripts/stereo/firstbar_cad.py`
   writes it. The words of its build guide are in `firstbar_guide.py` there.
+  `tubebar.png`, `tubebar_cad.py` and `tubebar_guide.py` are the same for the other bar.
 
 `scripts/stereo/pretend/` has two cameras that are not there, for libcamera to be
 built with, and `rehearse.py`, which takes `field/` through all that can go wrong with

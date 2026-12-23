@@ -54,13 +54,18 @@ def transform(R):
     return T
 
 
-def stiffness_local(E, G, A, Iy, Iz, J, L, pinned=False):
+def stiffness_local(E, G, A, Iy, Iz, J, L, pinned=False, shear=(0.0, 0.0)):
     """(12,12) local stiffness.
 
     `pinned` releases the bending moments at both ends, which condenses
     the element to a bar: axial and torsion only.  (Condensing a pair of
     4EI/L, 2EI/L rotations leaves exactly zero transverse stiffness, so
     the release is done by omission rather than by inverting a 2x2.)
+
+    `shear` is the area that resists shear along the local y and z
+    (Timoshenko; 5/6 of a solid rectangle's).  Zero leaves the give of it
+    out, which for a rod ten times as long as it is thick is a per cent and
+    for a plate twice as long as it is deep is half the answer.
     """
     k = np.zeros((12, 12))
     k[0, 0] = k[6, 6] = E * A / L
@@ -69,9 +74,11 @@ def stiffness_local(E, G, A, Iy, Iz, J, L, pinned=False):
     k[3, 9] = k[9, 3] = -G * J / L
     if pinned:
         return k
+    gives = lambda I, area: 12.0 * E * I / (G * area * L ** 2) if area else 0.0
     # bending in the local x-y plane: uy (1, 7) with rz (5, 11)
-    a, b = 12.0 * E * Iz / L ** 3, 6.0 * E * Iz / L ** 2
-    c, d = 4.0 * E * Iz / L, 2.0 * E * Iz / L
+    p = gives(Iz, shear[0])
+    a, b = 12.0 * E * Iz / L ** 3 / (1.0 + p), 6.0 * E * Iz / L ** 2 / (1.0 + p)
+    c, d = (4.0 + p) * E * Iz / L / (1.0 + p), (2.0 - p) * E * Iz / L / (1.0 + p)
     idx = [1, 5, 7, 11]
     kb = np.array([[a, b, -a, b],
                    [b, c, -b, d],
@@ -80,8 +87,9 @@ def stiffness_local(E, G, A, Iy, Iz, J, L, pinned=False):
     k[np.ix_(idx, idx)] += kb
     # bending in the local x-z plane: uz (2, 8) with ry (4, 10); the
     # rotation's sign is opposite, which is where sign errors live
-    a, b = 12.0 * E * Iy / L ** 3, 6.0 * E * Iy / L ** 2
-    c, d = 4.0 * E * Iy / L, 2.0 * E * Iy / L
+    p = gives(Iy, shear[1])
+    a, b = 12.0 * E * Iy / L ** 3 / (1.0 + p), 6.0 * E * Iy / L ** 2 / (1.0 + p)
+    c, d = (4.0 + p) * E * Iy / L / (1.0 + p), (2.0 - p) * E * Iy / L / (1.0 + p)
     idx = [2, 4, 8, 10]
     kb = np.array([[a, -b, -a, -b],
                    [-b, c, b, d],

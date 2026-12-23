@@ -41,6 +41,7 @@ class Section:
     Iz: float
     J:  float
     Ip: float          # polar second moment, for rotational inertia
+    shear: tuple = (0.0, 0.0)    # what resists shear along local y and z; 0 leaves its give out (frame.stiffness_local)
 
     @staticmethod
     def rod(d):
@@ -160,7 +161,7 @@ class Model:
         R, L = frame.local_axes(self.nodes[mb.i], self.nodes[mb.j])
         T = frame.transform(R)
         m, s = mb.material, mb.section
-        k = frame.stiffness_local(m.E, m.G, s.A, s.Iy, s.Iz, s.J, L, mb.pinned)
+        k = frame.stiffness_local(m.E, m.G, s.A, s.Iy, s.Iz, s.J, L, mb.pinned, s.shear)
         M = frame.mass_local(m.rho, s.A, s.Ip, L, mb.pinned)
         return T.T @ k @ T, T.T @ M @ T, T, L
 

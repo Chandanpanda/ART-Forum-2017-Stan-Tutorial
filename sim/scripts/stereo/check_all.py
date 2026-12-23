@@ -18,6 +18,7 @@ SUITES = [
     ("check_rig", "the two cameras' geometry, forwards and back"),
     ("check_design", "the error budget, the bar, the parts list and the shop's own offers"),
     ("check_firstbar", "the bar one person glues at a table: that it goes together, holds still and holds"),
+    ("check_tubebar", "the same of the bar with two tubes in printed blocks"),
     ("check_scene", "the renderer the picture suites are judged by"),
     ("check_match", "one match: its bias, its scatter and the ones that are wrong"),
     ("check_bundle", "the solver, on points whose every pixel is known"),

@@ -70,6 +70,16 @@ ROD_PACK_INR = {1.5: 179, 2.0: 339, 3.0: 429}
 ROD_PACK_MM = 2 * 1000.0
 ROD_SOURCE = ROBU + "pultruded-carbon-fibre-rod-solid-2mm-1000mm/ (and -1-5mm-, -3mm-)"
 
+# what else is sold by the metre (bars.py), (outer, inner) mm -> INR for one: hollow carbon tubes, "3K roll-wrapped",
+# where the shop does not say how many fibres run along the tube; "pultruded, 100% unidirectional", where all of them
+# do, the thin one in packs of two; and aluminium profile, 20 x 20 with a slot in each side
+WOUND_INR = {(16, 14): 1259, (20, 18): 1619, (25, 23): 2259, (28, 26): 2350, (40, 36): 4990}
+WOUND_SOURCE = "https://robu.in/product-category/tubes-and-rods/"
+DRAWN_INR = {(12, 10): 1249 / 2, (20, 16): 2939}           # the thick one's price is of 2026-10-02
+DRAWN_SOURCE = ROBU + "pultruded-carbon-fiber-tube-hollow-12mmod-10mmid-1000mml/ (and -20mmod-16mmid-)"
+PROFILE_INR = 459
+PROFILE_SOURCE = ROBU + "easymech-20x20-t-slot-aluminium-extrusion-profile-1000-mm/"
+
 # epoxy, thread, two camera collars and a printed cradle for the computer
 SUNDRIES_INR = 500                 # [VERIFY] an allowance, not a price
 CRADLE_G = 12.0                    # [VERIFY] printed, holds the Pi and both cables' ends

@@ -30,7 +30,8 @@ from dataclasses import replace
 from itertools import combinations
 
 from common import Report, np
-from firstbar_cad import Page
+from firstbar_cad import Page, bodies
+from solid import block, flat_cable, pictured, screwed, stuff
 from stereo import budget, firstbar as fb, parts
 from stereo.design import PUSH_KG
 from truss.geometry import capsule_gap
@@ -110,30 +111,6 @@ def to_rod(P, r):
     d = r.p1 - r.p0
     t = np.clip((P - r.p0) @ d / (d @ d), 0, 1)
     return np.linalg.norm(P - r.p0 - t[:, None] * d, axis=1) - r.d / 2
-
-
-def stuff(part, at, step=1.0):
-    """Points all through a printed part, where it stands on the bar."""
-    got, _ = part.filled(step)
-    lo, hi = part.extent
-    ax = [a + (np.arange(k) + 0.5) * (b - a) / k for a, b, k in zip(lo, hi, got.shape)]
-    return np.stack(np.meshgrid(*ax, indexing="ij"), -1)[got] + at
-
-
-def block(lo, hi, step=1.0):
-    """Points all through a box, its faces and corners among them."""
-    ax = [np.linspace(a, b, max(2, int(np.ceil((b - a) / step)) + 1)) for a, b in zip(lo, hi)]
-    return np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3)
-
-
-def flat_cable(bar, side, step=2.0):
-    """Points all over a camera's cable on its way."""
-    p, out = bar.ribbon(side), []
-    for a, b in zip(p, p[1:]):
-        across = np.array([1.0, 0, 0]) if abs(b[2] - a[2]) > 1 else np.array([0, 0, 1.0])
-        t = np.linspace(0, 1, max(2, int(np.linalg.norm(b - a) / step) + 1))[:, None, None]
-        out.append((a + t * (b - a) + np.linspace(-0.5, 0.5, 9)[None, :, None] * fb.RIBBON_W * across).reshape(-1, 3))
-    return np.concatenate(out)
 
 
 def main():
@@ -222,9 +199,7 @@ def main():
     # a screw through every hole of the board and of the Pi finds plastic all round a hole to cut its thread in
     into = [(bar.plate, [(x, bar.board_y - 2.0, Module2.LENS_UP - z) for x, z in Module2.holes()])]
     into += [(bar.bracket, [q - at for q in (bar.on_pi(*h, -fb.PI_T - 2.0) for h in fb.PI_HOLES) if abs(q[0] - at[0]) < 1]) for at in on_chords]
-    a = np.arange(8) * np.pi / 4
-    ring = np.stack([np.cos(a), 0 * a, np.sin(a)], 1) * (fb.PILOT_D / 2 + 0.3)
-    found = [part.distance(np.array(q))[0] > fb.PILOT_D / 2 - 0.1 and (part.distance(np.array(q) + ring) < 0).all() for part, at in into for q in at]
+    found = [ok for part, at in into for ok in screwed(part, at, fb.Y)]
     check("every hole of the camera's board and of the Pi has a screw hole behind it (5)", len(found) == 8 and all(found), "%d of %d" % (sum(found), len(found)))
     wide, up, deep = fb.CAMERA_SOCKET
     socket = block((-wide / 2, bar.board_y - deep, bar.board_z[0]), (wide / 2, bar.board_y, bar.board_z[0] + up))
@@ -241,12 +216,7 @@ def main():
     room = min([room] + [float(part.distance(q - at).min()) for q in cables.values() for part, at in [(bar.plate, p) for p in on_rungs.values()] + [(bar.bracket, p) for p in on_chords]])
     check("the cables run clear of the rods and the printed parts (5)", room > 0.5, "%.1f mm" % room)
     everything = np.concatenate([along(r) for r in bar.rods_laid] + [stuff(bar.plate, p) for p in on_rungs.values()] + [stuff(bar.bracket, p) for p in on_chords] + [pi, *cables.values()])
-    inside = 0
-    for at in on_rungs.values():
-        # from the lens's foot on the board, which is behind the glass, and 3 degrees wider than it sees
-        d = everything - at - [0, bar.board_y + Module2.PCB_T, 0]
-        w, h = (np.tan(np.radians(v / 2 + 3.0)) for v in Module2.FOV)
-        inside += int(((d[:, 1] > 0.5) & (np.abs(d[:, 0]) < w * d[:, 1]) & (np.abs(d[:, 2]) < h * d[:, 1])).sum())
+    inside = sum(pictured(everything, at + [0, bar.board_y + Module2.PCB_T, 0]) for at in on_rungs.values())
     check("nothing of it is in a camera's picture (5)", inside == 0, "%d of %d points" % (inside, len(everything)))
     for q in (bar.plate, bar.bracket, bar.stand):
         check("the %s prints without supports (5)" % q.name, q.overhang() < 1.0, "%.1f mm at most past what holds it" % q.overhang())
@@ -294,16 +264,14 @@ def main():
     check("and leaves room below the Pi for a power plug with a bend in it (6)", under > fb.PLUG_MM + fb.LUMP_MM, "%.0f mm" % under)
 
     # ------------------------------------------------------ 7. the 3D design
-    files = Page(bar).all()
-    whole, drawn, placed = files["main.asm.txt"], Counter(), Counter()
-    for name, file, n in re.findall(r'use (\w+) = part\("(\w+\.part)"(?:, copies: (\d+))?\)', whole):
-        placed.update({name + ("[%d]" % k if n else ""): 1 for k in range(int(n or 1))})
+    files, drawn = Page(bar).all(), Counter()
+    used, placed, many = bodies(files)
+    for file, n in many.items():
         size = re.search(r"param d: length = ([\d.]+).*\n.*param length: length = ([\d.]+)", files[file + ".txt"])
         if size:
-            drawn[tuple(map(float, size.groups()))] += int(n or 1)
+            drawn[tuple(map(float, size.groups()))] += n
     check("the 3D design's rods are the cut list (7)", drawn == {(d, mm): n for d, mm, n, _ in bar.cut_list()}, "%d rods" % sum(drawn.values()))
-    joints = Counter(b for b in re.findall(r"joint \w+ = fixed\([^,]+, (\w+(?:\[\d+\])?)\.\w+, same_way", whole))
-    check("and every part of it has one place (7)", joints == placed, "%d parts" % len(placed))
+    check("and every part of it has one place (7)", used == placed, "%d parts" % len(placed))
     return check.done()
 
 

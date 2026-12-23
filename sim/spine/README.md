@@ -77,7 +77,10 @@ range.
 the tube's problem is thermal, not stiffness. A monolithic tube bows under
 a one-sided gradient at `α × grad`; the lattice's open section and its
 smaller expansion coefficient give it 1572 µdeg against the tube's 26,649.
-Aluminium is hopeless for the same reason.
+With the same 10 K across it aluminium would be hopeless for the same reason.
+It never has them: it carries the warmth round to its other side, and in the sun
+a 20 mm profile has a tenth of a kelvin (`stereo/bars.py`). What rules it out is
+its weight.
 
 ## What the head mass was worth
 
@@ -201,7 +204,8 @@ moment connection, and `pinned_diagonals` brackets that.
 ```
 material.py   what the rod is made of, and which numbers are guesses
 duty.py       what the spine must hold calibration through
-frame.py      one 3-D frame element: stiffness, consistent mass, thermal
+frame.py      one 3-D frame element: stiffness, consistent mass, thermal; shear, for a
+              section that says how much of it carries any (short deep webs, not rods)
 model.py      assembly, supports, static and modal solves, camera faces
 build.py      the candidates: a three-chord lattice in three webs, and a tube
 metrics.py    relative pose, range error, modal participation, transmissibility

@@ -12,6 +12,7 @@ import numpy as np
 
 LAYER_MM = 0.2
 WALL_MM = 1.6                      # the thinnest wall asked for: four lines of a 0.4 mm nozzle
+SKIN_MM = 1.0                      # five layers under and over what is only filled in loosely
 
 
 def box(a0, a1, b0, b1):
@@ -121,6 +122,21 @@ class Part:
         """mm^3"""
         got, cell = self.filled(max(0.1, float(np.cbrt(np.prod(np.ptp(self.extent, 0)) / 1e6))))
         return got.sum() * cell
+
+    def plastic(self, infill):
+        """mm^3 the printer lays down: walls of WALL_MM round every layer, a
+        skin under and over, and `infill`, 0 to 1, of what is left inside.
+        Sampled finely enough to weigh a part of thin walls to a per cent."""
+        step = float(np.cbrt(np.prod(np.ptp(self.extent, 0)) / 4e6))
+        got, cell = self.filled(step)
+        if infill == 1:
+            return got.sum() * cell
+        layers = np.pad(np.moveaxis(got, self.up, 0), 1)
+        inside = np.array([cv2.distanceTransform(q.astype(np.uint8), cv2.DIST_L2, 5) * step > WALL_MM for q in layers])
+        for k in range(1, int(np.ceil(SKIN_MM / step)) + 1):
+            inside[k:] &= layers[:-k]
+            inside[:-k] &= layers[k:]
+        return (got.sum() - (1 - infill) * inside.sum()) * cell
 
     def overhang(self):
         """mm: the furthest any of it lies from what holds it up as it is

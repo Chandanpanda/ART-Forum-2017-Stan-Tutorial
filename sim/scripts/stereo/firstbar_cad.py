@@ -13,7 +13,9 @@ four stands.  The bar's own x runs the other way and its y towards the viewer.
 """
 import json
 import os
+import re
 import sys
+from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 import numpy as np
@@ -48,6 +50,7 @@ def b_edge(bar):
 
 class Page:
     """The bar's places in the design's axes, and the files written so far."""
+    TABS = build_it, try_it
 
     def __init__(self, bar):
         self.bar, self.files = bar, {}
@@ -66,6 +69,11 @@ class Page:
     def place(self, p, z, x):
         """A frame at the bar's p, its z and x along these directions of the bar."""
         return "place(origin: %s, z: %s, x: %s)" % (pt(*self.at(p)), pt(*self.way(z)), pt(*self.way(x)))
+
+    def glass(self, side):
+        """The front of a camera's lens, in the design's axes."""
+        b = self.bar
+        return self.at((b.lenses[side], b.at["top"][0] + (b.d_chord + b.d_rung) / 2 + b.board_y + 8, 0))
 
     def write(self, name, text):
         self.files[name + ".txt"] = "partdown 2\n" + text.strip() + "\n"
@@ -383,8 +391,7 @@ part "Camera cable" {
 }""" % (n(fb.parts.CABLE_G), "Two camera cables for the Raspberry Pi 5, 22-pin to 15-pin, %d mm" % fb.parts.CABLE_MM if side == "left" else "", run, twist, n(-y1 - thick / 2),
         ", ".join(pt(*v) for v in [(end - u, z - wide / 2), (end + u, z + wide / 2), (end + u, top), (end - u, top)]), n(fb.RIBBON_W), n(end), n(top - 4), n(thick)))
 
-    def small(self):
-        b = self.bar
+    def screw(self):
         self.write("screw.part", """
 part "Small screw" {
   material "304 stainless"
@@ -401,7 +408,10 @@ part "Small screw" {
   cross = cut(cross_plan, depth: 0.7)
   frame seat = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
 }""" % (n(fb.SCREW_MM), n(fb.SCREW_D)))
-        r, f, y, thick = b.d_chord / 2, b.foot_h / 2 + 0.05, b.bracket_y - fb.TIE[1] + 0.05, 1.1
+
+    def tie(self):
+        b, thick = self.bar, 1.1
+        r, f, y = b.d_chord / 2, b.foot_h / 2 + 0.05, b.bracket_y - fb.TIE[1] + 0.05
         self.write("cable_tie.part", """
 part "Cable tie" {
   material "PA12"
@@ -483,7 +493,7 @@ assembly "First truss bar" {
   fit pi_threads = threaded(pi_screws, pi_brackets)
 }""" % ("\n".join(uses), "\n".join(lines)))
 
-    def all(self):
+    def parts(self):
         b = self.bar
         size = lambda kind, short=False: {round(r.cut, 4): r for r in b.of_kind(kind)}
         web = sorted(size("web"))
@@ -493,22 +503,37 @@ assembly "First truss bar" {
         self.rod("diagonal", "Diagonal", b.d_diag, up(web[-1]), "Laid across the outside of two long rods, and a rod's thickness past each.")
         self.rod("short_diagonal", "Short diagonal", b.d_diag, up(web[0]), "It starts beside the camera, not under it.")
         self.rod("end_tie", "End tie", b.d_diag, up(max(size("tie"))), "Holds the one long rod that no diagonal holds at its end.")
-        self.plate(), self.bracket(), self.stand(), self.camera(), self.computer(), self.small(), self.cable("left"), self.cable("right"), self.assembly()
-        for tab in (build_it, try_it):
+        self.plate(), self.bracket(), self.stand(), self.camera(), self.computer(), self.screw(), self.tie(), self.cable("left"), self.cable("right"), self.assembly()
+
+    def all(self):
+        """{file: what it says}"""
+        self.parts()
+        for tab in self.TABS:
             self.files[tab.__name__ + ".tab.txt"] = json.dumps(tab(self), indent=1, ensure_ascii=False) + "\n"
         return self.files
 
 
-def main():
+def bodies(files):
+    """(the bodies that main.asm uses, those it gives a place, {part file: how
+    many of them}), each a Counter."""
+    whole, used, many = files["main.asm.txt"], Counter(), Counter()
+    for name, file, n_ in re.findall(r'use (\w+) = part\("(\w+\.part)"(?:, copies: (\d+))?\)', whole):
+        used.update(name + ("[%d]" % k if n_ else "") for k in range(int(n_ or 1)))
+        many[file] += int(n_ or 1)
+    return used, Counter(re.findall(r"joint \w+ = fixed\([^,]+, (\w+(?:\[\d+\])?)\.\w+, same_way", whole)), many
+
+
+def save(page, about):
+    """The page's files into the folder named on the command line."""
     if len(sys.argv) != 2:
-        print(__doc__)
+        print(about)
         return 1
     os.makedirs(sys.argv[1], exist_ok=True)
-    for name, text in Page(fb.first()).all().items():
+    for name, text in page.all().items():
         with open(os.path.join(sys.argv[1], name), "w") as f:
             f.write(text)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(save(Page(fb.first()), __doc__))

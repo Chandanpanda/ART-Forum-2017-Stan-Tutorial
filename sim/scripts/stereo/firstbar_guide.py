@@ -78,6 +78,19 @@ def one_joint(bar):
 
 
 # ================================================================== THE WORDS
+# What both bars' guides say in the same words.
+CAMERAS_FIRST = {"title": "Try the cameras first", "note": "Set the Raspberry Pi up as sim/stereo/README.md says. Plug both cameras into it and start the program, as in the last step.\n"
+                 "See both pictures on your phone before you cut anything.\nThe two cameras must be the same kind, bought together."}
+EPOXY = {"name": "Slow epoxy", "note": "Such as Araldite Standard. Not the five-minute kind.", "count": 1}
+ALCOHOL = {"name": "Rubbing alcohol and cloths"}
+CARD = {"name": "microSD card, 32 GB", "count": 1}
+POWER = {"name": "USB-C charger or power bank", "note": "5 V and at least 3 A.", "count": 1}
+FILAMENT = {"name": "{material} filament", "note": "About {grams as mass}, for: {parts}", "inputs": ["material = PETG or PLA or ABS"]}
+PLUG_IN = ("Plug a cable into each camera", "Pull out the black clip of the camera's socket.\nPush the wide end of the cable in, its metal contacts towards the camera's board, and close the clip.")
+START = ("On the Pi, in the folder sim: python3 -m stereo.field live\n"
+         "Open the address it shows on your phone and do what the page says: a printed chessboard first, then five steps outdoors.")
+
+
 def build_it(page):
     """The page that says how to make it, as the design's own format has it."""
     b = page.bar
@@ -121,20 +134,20 @@ def build_it(page):
              "pieces": ["diagonal.part", "short_diagonal.part", "end_tie.part"], "note": "Solid rod, not tube. One is spare: thin rods snap.",
              "step": {"mark": {"title": "Measure the thin rods", "note": "Tape and line again.\nKeep the lengths apart. The %d short diagonals go beside the cameras." % short, "do": "tape_measure"},
                       "title": "Cut the thin rods", "do": {"tool": "hacksaw", "in": "clamps"}, "note": "The same way as the thick ones.\nA piece that comes out a millimetre long or short still fits."}},
-            {"name": "{material} filament", "parts": ["camera_plate.part", "pi_bracket.part", "stand.part"], "note": "About {grams as mass}, for: {parts}", "inputs": ["material = PETG or PLA or ABS"]},
-            {"name": "Slow epoxy", "note": "Such as Araldite Standard. Not the five-minute kind.", "count": 1},
+            {"name": FILAMENT["name"], "parts": ["camera_plate.part", "pi_bracket.part", "stand.part"], **FILAMENT},
+            EPOXY,
             {"name": "Thin superglue", "note": "It holds the rods while you tie them.", "count": 1},
             {"name": "Strong polyester thread, 50 m", "note": "Not waxed: wax keeps the glue out.", "count": 1},
             {"name": "Sandpaper, 240 grit", "note": "The kind that may get wet.", "count": 2},
-            {"name": "Rubbing alcohol and cloths"},
+            ALCOHOL,
             {"name": "Masking tape and double-sided tape"},
             {"name": "Dust mask (N95), safety glasses, thin gloves"},
-            {"name": "microSD card, 32 GB", "count": 1},
-            {"name": "USB-C charger or power bank", "note": "5 V and at least 3 A.", "count": 1},
+            CARD,
+            POWER,
             {"name": "USB-C cable with an angled plug", "note": "There are %d mm under the Pi when the bar stands on a table." % under_pi, "count": 1},
         ],
         "before": [
-            {"title": "Try the cameras first", "note": "Set the Raspberry Pi up as sim/stereo/README.md says. Plug both cameras into it and start the program, as in the last step.\nSee both pictures on your phone before you cut anything.\nThe two cameras must be the same kind, bought together."},
+            CAMERAS_FIRST,
             {"title": "Glue two test joints", "note": "Nobody has built this bar yet, and its strength is only calculated. So test the joints before you cut everything.\n"
              "Cut a hand's length of thin rod and two finger-long pieces of thick rod. Sand them, tie and glue a thick piece across each end of the thin one as in the steps below, and wait a day.\n"
              "Lay the upper piece over a gap two fingers wide. Hang a bucket from the lower one, just above the floor, with a string on each side of the thin rod. Pour in %d litres of water.\n"
@@ -179,8 +192,7 @@ def build_it(page):
             {"title": "Glue all %d ties" % ties,
              "note": "Mix about 10 g of slow epoxy. Brush it into every tie until the thread is soaked and shines.\nPut a drop on every cut end, so that it cannot splinter.\nRoll the bar as you go, and keep the glue off the stands.\nLeave it in them for a full day.",
              "do": [{"tool": "fine_brush", "does": "glue", "at": joints("over"), "d": 5}, "timer"]},
-            {"title": "Plug a cable into each camera",
-             "note": "Pull out the black clip of the camera's socket.\nPush the wide end of the cable in, its metal contacts towards the camera's board, and close the clip.",
+            {"title": PLUG_IN[0], "note": PLUG_IN[1],
              "moves": [{"on": "camera_plates", "up": FRONT}, {"add": "cable_left", "on": "cameras[0]", "from": "-z"}, {"add": "cable_right", "on": "cameras[1]", "from": "-z"}]},
             {"title": "Screw the cameras on",
              "note": "Four screws each. The cable leaves on the side of the longer rung ends, on both cameras.\nThe screws cut their own thread. Stop as soon as the board sits still.",
@@ -194,7 +206,7 @@ def build_it(page):
             {"title": "Run the cables to the Pi", "show": ["cable_left", "cable_right", "raspberry_pi", "cameras"],
              "note": "Keep the power off while you plug them in.\nFold each cable flat at 45°, just below its camera, so that it turns along the front of the bar.\nEach goes into the nearer of the Pi's two camera sockets, contacts towards the network socket.\nOne of them arrives the wrong way round. Give that one half a twist on the way, and hold both with a bit of tape."},
             {"title": "Stand it up and switch it on",
-             "note": "Lay the stands on their sides and set the bar in from the front. Tape over the front rods keeps it there.\nOn the Pi, in the folder sim: python3 -m stereo.field live\nOpen the address it shows on your phone and do what the page says: a printed chessboard first, then five steps outdoors.\nCarry the bar by its thick rods. One fingertip can snap a thin one.",
+             "note": "Lay the stands on their sides and set the bar in from the front. Tape over the front rods keeps it there.\n%s\nCarry the bar by its thick rods. One fingertip can snap a thin one." % START,
              "moves": [{"add": "stands", "on": "long_rods", "from": "+y", "up": "+z"}]},
         ],
         "ownTools": {"stands_down": in_the_stands(b, "0", "1 - ease(t, 0.2, 0.6)", marked_rods(b)),
@@ -213,8 +225,8 @@ def try_it(page):
     slope = sqrt((e[1] ** 2 - e[0] ** 2) / (z[1] ** 2 - z[0] ** 2))
     scale = sqrt(max(0.0, e[0] ** 2 - (slope * z[0]) ** 2))
     focal = b.camera.f_px / 2                                             # px of the half-size picture, which is what the errors are stated in
-    table, eye = 750, page.high
-    lens = [[s * b.baseline * 500, -page.at((0, b.at["top"][0] + (b.d_chord + b.d_rung) / 2 + b.board_y + 8, 0))[1], eye] for s in (1, -1)]
+    table = 750
+    lens = [-page.glass(s) * [1, 1, -1] for s in ("right", "left")]                # the scene shows the design from behind
     sight = lambda p: {"tube": [numbers(p), [0, "far - 2.2 m", 900 - table]], "d": [3, 150], "color": "#ff5a1f", "finish": "glow"}
     return {
         "title": "Try it", "about": "How far is the car, and how sure is it?", "show": "world", "format": "3.140", "physics": 7, "result": "error",

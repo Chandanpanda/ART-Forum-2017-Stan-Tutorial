@@ -16,6 +16,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 import numpy as np
 
+from dataclasses import replace
+
 from spine import frame
 from spine.model import Model, Member, Section, PointMass
 from spine.material import Material
@@ -88,6 +90,26 @@ def main():
     N = m.member_forces(u)
     check("...and every member of it carries the load",
           np.allclose(N, 1000.0, rtol=1e-9), "%.3f..%.3f N" % (N.min(), N.max()))
+
+    # a short deep beam also gives in shear: across its width, along its depth
+    w, h, l = 0.03, 0.01, 0.05
+    flat = Section.rect(w, h)
+    area = 5.0 / 6.0 * flat.A
+    deep = replace(flat, shear=(area, area))
+    for tag, dof, inertia in (("width", 1, deep.Iz), ("depth", 2, deep.Iy)):
+        tip = []
+        for s in (deep, flat):
+            m = beam(4, l, s)
+            m.fix(0)
+            f = np.zeros(m.n * 6)
+            f[m.dofs(3)[dof]] = 1.0
+            tip.append(m.solve(f)[m.dofs(3)[dof]])
+        bent = l ** 3 / (3 * E * inertia)
+        check("a short beam loaded along its %s deflects P L^3 / 3EI + P L / G As" % tag,
+              abs(tip[0] / (bent + l / (G * area)) - 1.0) < 1e-9 and abs(tip[1] / bent - 1.0) < 1e-9,
+              "%.6e, and %.6e with the shear left out" % tuple(tip))
+    k = frame.stiffness_local(E, G, deep.A, deep.Iy, deep.Iz, deep.J, l, shear=deep.shear)
+    check("...and still has exactly six rigid-body modes", np.allclose(k, k.T) and np.linalg.matrix_rank(k, tol=1e-6 * abs(k).max()) == 6)
 
     # ------------------------------------------------------ thermal
     m = beam(11, L, sec)

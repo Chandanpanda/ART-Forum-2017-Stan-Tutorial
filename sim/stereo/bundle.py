@@ -83,11 +83,11 @@ SWING = np.array([5e-3] * 3 + [0.03] * 3)     # rad and m, 1 sigma of the turn a
                           # while a picture is read out: 12 degrees and 1.3 metres a second
                           # for the Camera Module 2's 23 ms, which is a person walking
 CALIBRATION_FLOOR_PX = 0.15   # what is left after recalibrating by moving three
-                          # metres, rms over 33 road drives beyond 70 m, in a
-                          # picture sharp to the pixel (0.10 after twenty metres).
-                          # The same at every point, so it does not average out.
-                          # The covariance knows only the noise and is a third to
-                          # a half of this: quote this
+                          # metres, rms over 32 road drives beyond 70 m, in a
+                          # picture sharp to the pixel (0.13 after twenty metres,
+                          # 0.10 without its worst drive).  The same at every point,
+                          # so it does not average out.  The covariance knows only
+                          # the noise and is a quarter to a half of this: quote this
 
 
 # ================================================================== GEOMETRY

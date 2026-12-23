@@ -95,11 +95,14 @@ driving went through the same code, and the car's lidar judged the result on
 the same matches read both ways. In pixels of a picture that is sharp to the
 pixel, which is what carries over to another camera:
 
-| error, px | as supplied | after 20 m |
-|---|---|---|
-| beyond 70 m: typical, rms, worst | 0.52, 0.92, 3.22 | **0.06, 0.13, 0.49** |
-| 20 to 70 m: typical, rms, worst | 0.48, 0.67, 1.57 | 0.11, 0.16, 0.56 |
-| drives the solver would not vouch for | | 1 of 39 |
+| error, px | as supplied | after 3 m | after 20 m |
+|---|---|---|---|
+| beyond 70 m: typical, rms, worst | 0.52, 0.92, 3.22 | **0.08, 0.15, 0.38** | **0.06, 0.13, 0.49** |
+| 20 to 70 m: typical, rms, worst | 0.48, 0.67, 1.57 | 0.12, 0.18, 0.48 | 0.11, 0.16, 0.56 |
+| drives the solver vouched for, of 39 | | 33 | 38 |
+
+Not vouching is worth having: one of the six it held back after 3 m would have
+been 2.6 px out.
 
 Five steps with three rendered Module 2 pairs, each put together by hand,
 calibrated on a chessboard and moved since: from 5.1, 3.6 and 1.3 px to

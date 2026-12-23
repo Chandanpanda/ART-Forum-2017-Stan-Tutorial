@@ -16,7 +16,8 @@ cd sim && python3 -m stereo.field --help        # what is run on the Raspberry P
 ```
 
 What it is like to use can be tried now, on any computer and a phone, with no camera:
-[Before there is a camera](#live-as-you-point-it).
+[Before there is a camera](#live-as-you-point-it). And the part that matters can be tried
+[with two cameras you already have](#with-two-cameras-you-already-have).
 
 NOTHING HERE HAS BEEN MEASURED ON OUR OWN HARDWARE YET. The matching and
 the calibration were measured on other people's cameras (Argoverse 2's stereo
@@ -520,6 +521,36 @@ motor on its lens that could move it.
 3. `drift` for an hour from cold: how far the pair moves per degree. `drift.py`'s
    prior is a guess until then.
 
+### With two cameras you already have
+
+Any two cameras of one kind that are fixed to each other will do to try the part that
+matters, whatever takes their pictures and however close together they are. Save each
+pair as `0000_L.png` and `0000_R.png`, the next as `0001_L.png` and so on, the way they
+come off the sensors: not straightened, not cropped, and not JPEG. Cameras that can focus
+are set to far away first and left there (`LensPosition` 0 for Camera Module 3).
+
+1. In a folder `board`, twenty pairs of the chessboard
+   (`python3 -m stereo.field board board.pdf` writes it). The cameras stay where they are
+   and the board moves, leant on something for each. It fills a third to three quarters
+   of the picture, leans another way each time and gets into every corner of both.
+2. In a folder `walk`, outside, six pairs, each a good step nearer to a place with things
+   near and far. **Set the cameras down for each**, on a stool or a wall: then it does not
+   matter if the two pictures are not taken at the same moment.
+
+Then, on any computer that has Python and OpenCV, with both lengths off a steel rule:
+
+```
+python3 -m stereo.field bench board --square 33 --baseline 150 --out rig.json        # in mm
+python3 -m stereo.field walk walk --rig rig.json --out rig.json
+python3 -m stereo.field live --from walk --rig rig.json                              # and a finger on something whose distance is known
+```
+
+Cameras close together state a larger error, 7 to 10 m at 100 m for 15 cm apart, and the
+question is the same: is the true distance inside it? `scripts/stereo/any_pair.py` has
+tried this with drawn Camera Module 3, 6, 15 and 25 cm apart. The walk brought them from
+2.7, 3.4 and 9.4 px out at 100 m to 0.04 and less, and 95 in 100 of the ranges were
+within the error stated. On drawings a match is easier than it will be on a street.
+
 ## The files
 
 - `parts.py`: prices, weights, optics, and what is on sale. Facts, dated.
@@ -549,7 +580,8 @@ motor on its lens that could move it.
 built with, and `rehearse.py`, which takes `field/` through all that can go wrong with
 them. Building it takes ten minutes and Linux, so it is not one of the checks.
 
-`scripts/stereo/road_evidence.py` fetches its footage. **It is licensed for
+`scripts/stereo/any_pair.py` tries the commands of a computer on pictures of a pair that
+somebody already has. `scripts/stereo/road_evidence.py` fetches its footage. **It is licensed for
 non-commercial use (CC BY-NC-SA 4.0)**: evidence for deciding what to build.
 Neither it nor pictures made from it belong in a product, an advertisement or
 this repository.

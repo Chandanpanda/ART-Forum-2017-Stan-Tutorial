@@ -10,7 +10,7 @@ light keeps its calibration, so it has to be able to find it again by
 itself, outdoors, in the hands of someone who has never calibrated anything.**
 
 ```
-python3 sim/scripts/stereo/check_all.py         # every check, about twelve minutes on four cores
+python3 sim/scripts/stereo/check_all.py         # every check, about nine minutes on four cores
 python3 sim/scripts/stereo/sweep_camera.py      # what to build, half a minute
 cd sim && python3 -m stereo.field --help        # what is run on the Raspberry Pi
 ```
@@ -112,11 +112,42 @@ between 0.01 and 0.05 without stopping, 0.03 and 0.06 standing still.
 solver's own sigma is the noise's alone and is a quarter to a half of the
 error left, so it is reported but never promised.
 
+## The chessboard, once
+
+Walking mends where the cameras point. A lens it takes nearly on trust, so a
+new pair is shown a printed chessboard first. `live` starts with that when it
+finds no calibration: it gives out the page to print, asks for two measures off
+a steel rule, and then the phone shows and says aloud what to do next. It takes
+each picture by itself, once the board is still and shows it something new, sees
+for itself which camera is the left one, and after about twenty pictures goes on
+to the ranges. `bench` works out the same from a folder of pictures.
+
+**The board is not what was printed.** The usual way takes it for flat, and a
+sheet that stands one millimetre proud in the middle, which nobody sees, then
+puts the lenses 8 px out. So the board's own shape is solved along with them. 24
+simulated pairs, each with a board of its own, up to 3.9 mm from flat, twisted,
+and printed up to 0.3% too long or too short:
+
+| px, typical and worst | taken for flat | its shape solved |
+|---|---|---|
+| the worse of the two lenses, over the picture | 13.2, 27.6 | **0.25, 0.86** |
+| what is left at 100 m after walking | 0.55, 29.7 | **0.03, 0.10** |
+
+On photographs of a real board, the 13 pairs that come with OpenCV, corners the
+sum had not been shown are missed by 0.086 px instead of 0.130. The board comes
+out half a millimetre from flat, and of the same shape from either half of the
+pictures.
+
+**It says when it has not seen enough.** Where the adjustment knew a lens to half
+a pixel over the picture, all of 50 walks ended under 0.15 px. Where it knew less,
+16 of 40 did not, and the walk vouched for every one of those. So the guide goes
+round again until both lenses are known to that.
+
 ## Live, as you point it
 
 ```
-cd sim && python3 -m stereo.field live --rig rig.json                  # on the Pi
-cd sim && python3 -m stereo.field live --rig rig.json --from FOLDER    # pairs taken before, on any computer
+cd sim && python3 -m stereo.field live                  # on the Pi
+cd sim && python3 -m stereo.field live --from FOLDER    # pairs taken before, on any computer
 ```
 
 It prints an address to open on a phone. Where there is no Wi-Fi, let the phone
@@ -178,6 +209,13 @@ Each of these passed something before it failed something better:
   the rows are out is found on the small picture first now.
 - **The ground was read a few pixels below the finger**, where there was something
   to match. From hand height 100 m off, that was 119 m read as 89.
+- **A chessboard a millimetre from flat put the lenses 8 px out**, and no walk
+  mends a lens. It had passed every check, because every rendered board was flat.
+- **A finger on the board's edge** did not stop it being found, one time in four. The
+  corners under it were guessed, up to 20 px out. The ones that far from what all the
+  others say are left out now.
+- **A hand over one lens stopped the live view**: nothing matched, and the largest of
+  nothing is an error.
 - **JPEG matches itself.** Its squares lie in the same places in both pictures, so
   a bland road reads as 8 or 16 pixels. Found on Argoverse's footage; ours is PNG.
 - **Six short 3 mm rods were missing from the parts list**: the weight of the
@@ -210,10 +248,11 @@ Camera Module 2 are in the shops at once until about January 2027, with
 different sensors (IMX219 and IMX355, Raspberry Pi's PCN 62): **a pair must be
 two of the same**, and `stereo.field capture` refuses a mixed one.
 
-1. `bench`, then `walk`, then `measure` something 50 to 100 m away whose
-   distance is on a map. It either lands within the error it states or it
-   does not.
-2. `sharp` on any detailed view: is the camera good to 1 m or to 2 m at 100 m?
+1. `python3 -m stereo.field live`, and do what the phone says: the board first,
+   then outside and five steps, then a finger on something 50 to 100 m away whose
+   distance is on a map. It either lands within the error it states or it does not.
+2. `sharp` on any detailed view (`capture` takes one): is the camera good to 1 m or
+   to 2 m at 100 m?
 3. `drift` for an hour from cold: how far the pair moves per degree. `drift.py`'s
    prior is a guess until then.
 
@@ -228,8 +267,8 @@ two of the same**, and `stereo.field capture` refuses a mixed one.
 - `tracks.py`: the same point from one pair to the next.
 - `bundle.py`: from tracks to the 21 numbers.
 - `drift.py`: what can have moved, as a prior.
-- `field/`: capture, bench, walk, known, measure, sharp, drift, and live with its
-  page.
+- `field/`: live with its page, the board and the guide that gets it shown, and
+  capture, bench, walk, known, measure, sharp and drift by themselves.
 - `scene.py`: the renderer all of it is tried on.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
 

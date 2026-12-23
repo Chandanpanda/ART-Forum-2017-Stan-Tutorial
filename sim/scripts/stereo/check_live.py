@@ -25,6 +25,10 @@ and live.py's page against a browser.
   11  the right camera is told the left one's exposure (on a stand-in for
       Picamera2: it says nothing about real ones)
   12  the page, in a browser the size of a phone, where there is one
+  13  from nothing: no calibration, cameras plugged in the wrong way round, and
+      someone holding a bent board up as they are told: first the board, then
+      ranges, then walking, and then it is right
+  14  the same page in that browser, from the board to the ranges
 
 --look DIR keeps that browser's screenshots.
 """
@@ -40,13 +44,15 @@ import types
 import urllib.error
 import urllib.request
 
-from common import H, Report, W, camera, cv2, drift, match, np, parallel, place, scene, shot, spread, step, tracks
+from common import (BASELINE, BOARD, H, Report, SQUARE, W, camera, corners, cv2, drift, held_up, lens_error, match, np, parallel, place, scene,
+                    sheet_shot, shot, spread, step, tracks)
 from stereo import quick, rig as rigs
-from stereo.field import live, pairs, tasks
+from stereo.field import bench, live, pairs, tasks
 
 check = Report("check_live")
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED, TAPS = 3, 60
+BOW = 2e-3                    # m: how far the board they are shown is from flat
 POSTS = (1, 2, 4, 5)          # the places that posts are stood in as well
 VIEWS = [(SEED, 0), (SEED, 1), (SEED, 2), (SEED, 3), (SEED, 4)] + [(p, k) for p in (1, 2, 4, 5) for k in (0, 2)]
 
@@ -193,14 +199,18 @@ def drifted(job):
 
 # ================================================================ THE BROWSER
 class Asking:
-    """The page's server over a folder of pairs, asked as a browser asks."""
+    """The page's server over a folder of pairs, or over `someone`, asked as a
+    browser asks."""
 
-    def __init__(self, rig_path, ps, every_s=0.05, **kw):
-        self.live = live.Live(rig_path, live.Folder(ps, every_s), steps=len(ps), step_s=0.0, **kw)
+    def __init__(self, rig_path, ps, every_s=0.05, someone=None, **kw):
+        self.live = live.Live(rig_path, someone or live.Folder(ps, every_s), steps=len(ps), step_s=0.0, **kw)
+        if someone:
+            someone.live = self.live
         self.web = live.server(self.live, 0, "127.0.0.1")
         self.url = "http://127.0.0.1:%d/" % self.web.server_address[1]
-        for f in (self.live.run, self.web.serve_forever):
-            threading.Thread(target=f, daemon=True).start()
+        self.threads = [threading.Thread(target=f, daemon=True) for f in (self.live.run, self.web.serve_forever)]
+        for t in self.threads:
+            t.start()
 
     def get(self, what="look", **q):
         with urllib.request.urlopen(self.url + what + ("?" + "&".join("%s=%r" % a for a in q.items()) if q else ""), timeout=30) as r:
@@ -223,6 +233,45 @@ class Asking:
         self.live.stop()
         self.web.shutdown()
         self.web.server_close()
+        for t in self.threads:                                # one still inside OpenCV when Python ends takes Python down with it
+            t.join(30)
+
+
+class Someone:
+    """In place of two cameras plugged in the other way round: someone who
+    holds the board up as the guide asks, each time for three looks, and then
+    takes the camera outside."""
+
+    def __init__(self, views, outside, every_s=0.03, slow=3):
+        """views: [(stage, (left picture, right picture))]; outside: what they
+        look at from then on; slow: how many looks it takes them to see what
+        each new stage asks for, and to try it the first time."""
+        self.views, self.outside, self.every_s, self.slow = list(views), outside, every_s, slow
+        self.crossed, self.now, self.left, self.going, self.live = True, None, 0, False, None
+
+    def swap(self):
+        self.crossed = not self.crossed
+
+    def rewind(self):
+        self.outside.rewind()
+
+    def pair(self):
+        if not self.live.bench:
+            return self.outside.pair()
+        time.sleep(self.every_s)
+        stage = self.live.guide.stage if self.live.guide else "both"
+        if self.now and self.now[0] != stage and not self.going:
+            self.going, self.left = True, self.slow                       # they are still where the last stage wanted them
+        if not self.now or self.live.guide and self.left <= 0:
+            self.left = self.slow if not self.now or self.going else 3
+            self.now, self.going = next(v for v in self.views if v[0] == stage), False
+            self.views.remove(self.now)
+        self.left -= 1
+        two = self.now[1][::-1] if self.crossed else self.now[1]
+        return (*two, dict(t=time.time(), sensor="imx219", cameras=(0, 1) if self.crossed else (1, 0)))
+
+    def close(self):
+        pass
 
 
 def picture(s):
@@ -337,6 +386,52 @@ def the_walk(ps, at, truth):
         a.close()
 
 
+def from_nothing(ps, at, truth, built, views):
+    """13: the whole of the first afternoon."""
+    a = Asking(at("first/rig.json"), ps, someone=Someone(views, live.Folder(ps, 0.05)))
+    try:
+        s = a.get()
+        with urllib.request.urlopen(a.url + "board.pdf") as r:
+            kind, page = r.headers["Content-Type"], r.read()
+        check("from nothing: it shows both pictures, asks for the board and has it to print (13)",
+              s["bench"] == dict(state="ask", back=False, square=1e3 * SQUARE) and s["size"] == [2 * W, H] and kind == "application/pdf" and page[:5] == b"%PDF-",
+              "%s %s" % (s["bench"], s["size"]))
+        no = [a.post("bench", square=3300, apart=950), a.post("bench", square=33, apart=9.5)]
+        check("from nothing: measures that cannot be right are not taken (13)", all(no) and a.get(after=a.get()["id"])["bench"]["state"] == "ask", str(no))
+        a.post("bench", square=1e3 * SQUARE, apart=1e3 * BASELINE)
+        told = []
+        t = a.until(lambda t: "bench" not in t or told.append(t["bench"]))
+        said = [b for b in told if b["state"] == "showing"]
+        stages, words = [b["asked"] for b in said], {b["word"] for b in said}
+        kept = [b["kept"] for b in said]
+        check("from nothing: led through both cameras, the left and the right, it says what it sees and counts what it keeps (13)",
+              stages == sorted(stages, key="both L R".split().index) and set(stages) == {"both", "L", "R"} and {"moving", "got", "had"} <= words
+              and kept == sorted(kept) and kept[-1] > 12, "%s; %s; %d kept" % (sorted(set(stages)), sorted(words), kept[-1]))
+        rig = rigs.read(at("first/rig.json"))
+        e = [lens_error(rig.bench_left, built.left), lens_error(rig.bench_right, built.right)]
+        boards = os.listdir(at("first/boards"))
+        again = bench.calibrate(pairs.load(at("first/boards/" + boards[0])), BOARD, SQUARE, BASELINE)
+        check("from nothing: and there is a calibration, of the cameras the right way round (13)",
+              max(e) < 0.5 and rig.cameras == (1, 0) and rig.rolling and abs(rig.B - BASELINE) < 1e-9, "lenses %.2f and %.2f px out; cameras %s" % (*e, rig.cameras))
+        check("from nothing: the same as `bench` makes of the pictures it has kept (13)", len(boards) == 1 and np.allclose(again.bench_b, rig.bench_b, atol=1e-4)
+              and abs(again.bench_left.fx - rig.bench_left.fx) < 0.1 and again.cameras == rig.cameras, "%d folders; %s and %s; %.3f and %.3f" % (
+                  len(boards), again.bench_b, rig.bench_b, again.bench_left.fx, rig.bench_left.fx))
+        a.post("walk")
+        b = a.until(lambda t: t["walk"]["state"] in ("good", "refused"))
+        t2 = a.until(lambda t: not t["rough"] and not t["moved"], 20.0)
+        e = [rigs.misread(truth, r, np.array([[0.0, 0.0, 100.0]]))[0][0] for r in (rig, rigs.read(at("first/rig.json")))]
+        check("from nothing: it calls that rough, and once walked it is right (13)", t["rough"] and b["walk"]["state"] == "good" and abs(e[1]) < tasks.CALIBRATION_FLOOR_PX,
+              "at 100 m %.2f px out off the board, %.3f after walking; good to %.1f m, then %.1f" % (*e, t["hundred"], t2["hundred"]))
+        a.post("bench")
+        t = a.until(lambda t: "bench" in t, 20.0)
+        a.post("bench", leave=True)
+        t2 = a.until(lambda t: "bench" not in t, 20.0)
+        check("from nothing: the board can be asked for again, and left again (13)", t["bench"]["state"] == "ask" and t["bench"]["back"] and t2.get("hundred", 0) > 0, "%s then %s" % (
+            t["bench"], {k: v for k, v in t2.items() if k not in ("jpg", "dots")}))
+    finally:
+        a.close()
+
+
 # ================================================================ THE CAMERAS
 def stand_in(log):
     """Modules with the names capture.py imports from Picamera2 and libcamera,
@@ -357,7 +452,7 @@ def stand_in(log):
 
     class Picamera2:
         sensor_resolution = (3280, 2464)
-        camera_controls = {"SyncMode": None}
+        camera_controls = {"SyncMode": None, "FrameDurationLimits": (23895, 11767556, None)}
 
         def __init__(self, k):
             self.k, self.exposure = k, 5000
@@ -411,34 +506,65 @@ def the_cameras():
         told[hold] = [(k, c["ExposureTime"], c["AeEnable"]) for k, c in log], L.shape, meta["exposure_us"]
     for name in ("picamera2", "libcamera"):
         del sys.modules[name]
+    log = []
+    sys.modules.update(stand_in(log))
+    cams = capture.Cameras(shrink=2, settle_s=0.0, hold=False)
+    cams.swap()
+    log.clear()
+    meta = [cams.pair()[2] for _ in range(2)]
+    cams.close()
+    for name in ("picamera2", "libcamera"):
+        del sys.modules[name]
+    check("cameras: swapped, the other one is the left one and finds the exposure (11)",
+          [m["cameras"] for m in meta] == [(1, 0)] * 2 and [k for k, _ in log] == [0, 0] and cams.size == (1640, 1232)
+          and meta[0]["readout_us"] == 23895, "%s, told %s" % (meta[-1], log))
     check("cameras: held, both are given one exposure and left with it (11)", told[True][0] == [(0, 5000, False), (1, 5000, False)] and told[True][1] == (H, W),
           str(told[True]))
     check("cameras: looking about, the left is left to find it and the right is told each time (11)",
           told[False][0] == [(1, 5000, False), (1, 5100, False), (1, 5200, False), (1, 5300, False)] and told[False][2] == 5300, str(told[False]))
 
 
-def the_page(ps, at, keep):
-    """12: a phone's browser, if this computer has one to be a phone with."""
-    a = Asking(at("truth.json"), ps, 0.3)
+def in_a_browser(script, a, keep):
+    """(what the script says of the page `a` serves, what went wrong), or None
+    if this computer has no browser to be a phone with."""
     try:
-        p = subprocess.run(["node", os.path.join(HERE, "live_page.js"), a.url, keep or "-"], capture_output=True, text=True, timeout=100)
+        p = subprocess.run(["node", os.path.join(HERE, script), a.url, keep or "-"], capture_output=True, text=True, timeout=100)
     except (OSError, subprocess.TimeoutExpired) as e:
         p = types.SimpleNamespace(stdout="", stderr=str(e), returncode=3)
     finally:
         a.close()
     if "Cannot find module 'playwright'" in p.stderr or p.returncode == 3 and "node" in p.stderr:
-        print("  --   the page itself (12): not tried, this computer has no node with playwright")
-        return
+        return None
     try:
-        g = json.loads(p.stdout.strip().splitlines()[-1])
+        return json.loads(p.stdout.strip().splitlines()[-1]), p.stderr[-300:]
     except (IndexError, ValueError):
-        g = {}
+        return {}, p.stderr[-300:]
+
+
+def the_page(ps, at, views, keep):
+    """12, 14"""
+    got = in_a_browser("live_page.js", Asking(at("truth.json"), ps, 0.3), keep)
+    if got is None:
+        print("  --   the page itself (12, 14): not tried, this computer has no node with playwright")
+        return
+    g, wrong = got
     check("browser: the page comes up with a range in the middle and no errors (12)", g.get("errors") == [] and g.get("middle", "").replace(",", "").startswith("1"),
-          "%s %s" % (g, p.stderr[-300:]))
+          "%s %s" % (g, wrong))
     check("browser: a touch puts a pin there and lists it, the cross taking it away again (12)", g.get("pins") == [1, 2, 1], str(g.get("pins")))
     check("browser: pinching and the buttons go closer, and what was between the fingers stays there (12)",
           g.get("zoom") == ["4×"] and g.get("pinch", 0) > 1.5 and g.get("held", 99) < 2.0, str({k: g.get(k) for k in ("zoom", "pinch", "held")}))
     check("browser: nothing sticks out sideways, upright or on its side (12)", g.get("spill") == [0, 0], str(g.get("spill")))
+
+    g, wrong = in_a_browser("live_board.js", Asking(at("second/rig.json"), ps, someone=Someone(views, live.Folder(ps, 0.3), 0.15, 14)), keep)
+    check("browser: with no calibration it opens on the board, and does not start without its measures (14)",
+          g.get("errors") == [] and g.get("square") == "33" and "millimetres" in g.get("refused", ""), "%s %s" % ({k: g.get(k) for k in ("errors", "square", "refused")}, wrong))
+    said = g.get("said", [])
+    check("browser: it says what to do as it goes, aloud too, and beeps for every picture (14)",
+          all(any(w in q for q in said) for w in ("on your right", "on your left", "dark", "Lean it", "Got it", "That is all")) and "on your right" in " ".join(g.get("aloud", []))
+          and g.get("beeps", 0) > 12, "%s; aloud %s; %s beeps" % (said, g.get("aloud"), g.get("beeps")))
+    check("browser: and goes on to the ranges by itself (14)", g.get("middle", "").replace(",", "").startswith("1") and "roughly right" in g.get("notes", ""),
+          "%s; %s" % (g.get("middle"), g.get("notes")))
+    check("browser: with nothing sticking out sideways on the way (14)", set(g.get("spill", [1])) == {0}, str(g.get("spill")))
 
 
 def main():
@@ -503,9 +629,11 @@ def main():
     blue = [r for r in (q.read(look, u, v) for u, v in zip(U, V)) if r and np.abs(r.d - true_disparity(SEED, 1, truth, truth, r.u + gu, r.v + gv)).min() > 0.5]
     rng = np.random.default_rng(1)
     dark = [np.clip(rng.normal(3, 1.5, (H, W)), 0, 255).astype(np.uint8) for _ in "LR"]
-    lid = q.look(*dark)
-    check("the sky is nothing but what stands against it, 49 times in 50, and a covered lens is nothing (5)", len(blue) < 0.02 * len(U) and len(lid.m.u) == 0 and q.read(lid, W / 2, H / 2) is None,
-          "%d of %d in the sky; %d points in the dark" % (len(blue), len(U), len(lid.m.u)))
+    black = np.zeros_like(dark[0])
+    lids = [q.look(*two) for two in (dark, (black, shots[1][1]), (shots[1][0], black), (black, black))]
+    check("the sky is nothing but what stands against it, 49 times in 50, and with either lens covered there is nothing (5)",
+          len(blue) < 0.02 * len(U) and all(len(l.m.u) == 0 and q.read(l, W / 2, H / 2) is None for l in lids),
+          "%d of %d in the sky; %s points in the dark" % (len(blue), len(U), [len(l.m.u) for l in lids]))
 
     # 6: two things as far off as one another, seen by a rig whose yaw is half a pixel out
     out = quick.Quick(truth.moved(truth.c + np.eye(rigs.NC)[1] * 0.5 / truth.f), tasks.d_max(truth))
@@ -582,7 +710,11 @@ def main():
     the_server(ps, at, truth)
     the_walk(ps, at, truth)
     the_cameras()
-    the_page(ps, at, keep)
+    rng = np.random.default_rng(SEED)
+    poses = [p for _ in range(2) for p in held_up(built, rng, corners(BOW))[1]]                      # the second lot in case it wants more
+    views = [(p[0], v) for p, v in zip(poses, parallel(sheet_shot, [(built, *p, BOW, 500 + k, None) for k, p in enumerate(poses)]))]
+    from_nothing(ps, at, truth, built, views)
+    the_page(ps, at, views, keep)
     shutil.rmtree(tmp)
     return check.done()
 

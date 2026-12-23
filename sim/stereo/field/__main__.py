@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from .. import rig as rigs
-from . import bench, pairs, tasks
+from . import bench, board, pairs, tasks
 
 
 def write_rig(rig, path):
@@ -68,10 +68,11 @@ def main(argv=None):
             p.add_argument("folder", help="of pairs: 0000_L.png, 0000_R.png, ...")
         p.set_defaults(shrink=1)
         if name not in ("capture", "bench", "sharp"):
-            p.add_argument("--shrink", type=int, choices=(1, 2, 3, 4), help="average so many pixels, each way, into one: 2 for a lens that `sharp` finds "
+            p.add_argument("--shrink", type=int, choices=(1, 2, 3, 4), default=None if name == "live" else 1, help="average so many pixels, each way, into one: 2 for a lens that `sharp` finds "
                                                       "soft.  Four times faster, and nothing lost")
         if rig:
-            p.add_argument("--rig", required=True, help="the calibration, as bench or walk wrote it")
+            p.add_argument("--rig", required=name != "live", default="rig.json", help="the calibration, as bench or walk wrote it" + (
+                "; where there is none yet the page leads through making one" if name == "live" else ""))
             p.add_argument("--nearest", type=float, default=tasks.NEAREST, help="m, the nearest thing worth matching")
         return p
 
@@ -82,11 +83,14 @@ def main(argv=None):
     p.add_argument("--right", type=int, default=1)
     p = command("live", "ranges as you look, on a phone's browser")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--left", type=int, default=0, help="the left camera's number")
-    p.add_argument("--right", type=int, default=1)
+    p.add_argument("--left", type=int, help="the left camera's number, if not the one the calibration has")
+    p.add_argument("--right", type=int)
     p.add_argument("--out", help="where the calibration goes that walking with it gives; over --rig if not said")
+    p = sub.add_parser("board", help="the chessboard, to print", description="Write the chessboard to calibrate with as a PDF, to be printed at 100%%.")
+    p.add_argument("file")
+    p.add_argument("--paper", default="A3", help="A2 is better still, if it can be printed")
     p = command("bench", "calibrate from pictures of a printed chessboard", rig=False)
-    p.add_argument("--board", default="9x6", help="its inner corners, across x down")
+    p.add_argument("--board", default="%dx%d" % board.BOARD, help="its inner corners, across x down")
     p.add_argument("--square", type=float, required=True, help="mm, one square's side, measured on the print")
     p.add_argument("--baseline", type=float, help="mm between the lenses, off a steel rule")
     p.add_argument("--out", default="rig.json")
@@ -108,19 +112,29 @@ def main(argv=None):
     p.add_argument("--csv", help="write every line here as well")
     a = ap.parse_args(argv)
 
+    if a.do == "board":
+        page = board.pdf(a.paper)
+        with open(a.file, "wb") as f:
+            f.write(page)
+        print("written to %s: squares of %d mm on %s.  Print it at 100%%, and measure what comes out" % (a.file, board.drawing(a.paper)[1], a.paper.upper()))
+        return 0
     if a.do == "capture":
         from . import capture
         capture.take(a.folder, a.count, a.every, a.left, a.right)
         return 0
     if a.do == "live":
         from . import live
-        live.serve(a.rig, a.folder, a.out, a.nearest, a.shrink, a.port, (a.left, a.right))
+        if (a.left is None) != (a.right is None):
+            ap.error("give both --left and --right, or neither")
+        live.serve(a.rig, a.folder, a.out, a.nearest, a.shrink, a.port, a.left is not None and (a.left, a.right))
         return 0
     ps = pairs.load(a.folder, a.shrink)
     if a.do == "bench":
-        board = tuple(int(q) for q in a.board.lower().split("x"))
-        write_rig(bench.calibrate(ps, board, a.square / 1e3, a.baseline and a.baseline / 1e3, os.path.basename(os.path.abspath(a.folder)),
-                                  print), a.out)
+        rig = bench.calibrate(ps, tuple(int(q) for q in a.board.lower().split("x")), a.square / 1e3, a.baseline and a.baseline / 1e3,
+                              os.path.basename(os.path.abspath(a.folder)), print)
+        print("GOOD: now walk with it, outside")
+        tell(rig)
+        write_rig(rig, a.out)
         return 0
     if a.do == "drift":
         log = tasks.drift_log(ps, say=print)

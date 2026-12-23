@@ -18,7 +18,7 @@ body { background: var(--page); color: var(--ink); -webkit-text-size-adjust: 100
 main { max-width: 720px; margin: 0 auto; padding-bottom: env(safe-area-inset-bottom); }
 #view { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
-#waiting { position: absolute; inset: 0; display: grid; place-content: center; padding: 1.5rem; text-align: center; color: var(--ink-2); }
+#waiting { position: absolute; inset: 0; display: grid; place-content: center; padding: 1.5rem; text-align: center; background: rgb(0 0 0 / .7); }
 #panel { padding: 0 16px 16px; }
 button { font: inherit; font-weight: 600; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 10px;
          min-height: 44px; padding: 0 14px; cursor: pointer; }
@@ -68,6 +68,25 @@ dialog h2 { font-size: 18px; margin-bottom: 8px; }
 dialog p { color: var(--ink); margin-bottom: 12px; }
 dialog div { display: flex; gap: 8px; justify-content: flex-end; }
 
+#ask, #show { display: grid; gap: 14px; padding-top: 14px; }
+h1 { font-size: 24px; line-height: 1.25; font-weight: 600; }
+a { color: var(--ink); }
+#ask label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 12px; border-top: 1px solid var(--line); padding-top: 12px; font-weight: 600; }
+#ask small { grid-column: 1; font-size: 14px; font-weight: 400; color: var(--ink-2); }
+#ask .field { grid-row: 1 / span 2; grid-column: 2; font-weight: 400; color: var(--ink-2); }
+input { font: inherit; font-size: 20px; width: 5.5em; min-height: 44px; padding: 0 10px; text-align: right; color: var(--ink); background: var(--raised); border: 1px solid var(--line);
+        border-radius: 10px; margin-right: 6px; }
+input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#step { color: var(--ink-2); }
+#do { font-size: 36px; line-height: 1.15; min-height: 3.45em; letter-spacing: -0.01em; }
+#leans { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+#leans div { position: relative; border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+#leans svg { display: block; width: 100%; max-width: 72px; margin: 0 auto; fill: var(--ink); }
+#leans .done svg { fill: var(--line); }
+#leans .done::after { content: "✓"; position: absolute; inset: 0; display: grid; place-content: center; font-size: 22px; font-weight: 700; color: var(--ink); }
+#show p { color: var(--ink-2); font-size: 15px; }
+button.quiet { background: transparent; border-color: transparent; color: var(--ink-2); font-weight: 400; }
+
 @media (orientation: landscape) {
   main { max-width: none; display: grid; grid-template-columns: minmax(0, 1fr) 320px; height: 100dvh; padding-left: env(safe-area-inset-left);
          padding-right: env(safe-area-inset-right); }
@@ -83,6 +102,28 @@ dialog div { display: flex; gap: 8px; justify-content: flex-end; }
     <p id="waiting" role="status">Waiting for the cameras</p>
   </div>
   <div id="panel" hidden>
+   <div id="bench" hidden>
+    <form id="ask">
+      <h1>First, show it the board</h1>
+      <p>Print <a href="board.pdf" target="_blank">this chessboard</a> on A3 at 100% and stick it to something stiff. It may be a little bent, as long as it stays that way.</p>
+      <label>One square <small>Lay a rule along five of them and divide.</small> <span class="field"><input id="square" inputmode="decimal" required> mm</span></label>
+      <label>Between the lenses <small>From the middle of one to the middle of the other. Every range is only as right as this.</small>
+        <span class="field"><input id="apart" inputmode="decimal" required> mm</span></label>
+      <p>It takes about five minutes. Stand this screen where you can see it from in front of the cameras, turn its sound up, and keep it from locking.</p>
+      <div id="wrong" role="alert"></div>
+      <button class="main">Start</button>
+      <button type="button" class="quiet leave">Back to the ranges</button>
+    </form>
+    <div id="show">
+      <p id="step"></p>
+      <h1 id="do" role="status"></h1>
+      <div id="leans" aria-label="Ways to lean it"></div>
+      <p id="hint"></p>
+      <button class="quiet" id="again">Start again</button>
+      <button class="quiet leave">Back to the ranges</button>
+    </div>
+   </div>
+   <div id="ranges">
     <div id="scale" aria-hidden="true"><span>Dots</span><div class="bar"><i></i></div></div>
     <div id="middle" aria-label="At the cross"></div>
     <div id="tools">
@@ -94,7 +135,9 @@ dialog div { display: flex; gap: 8px; justify-content: flex-end; }
       <div id="notes" role="status" style="display: grid; gap: 12px"></div>
       <button id="recalibrate">Recalibrate by walking</button>
       <p id="state"></p>
+      <button class="quiet" id="rebench">Calibrate with the board again</button>
     </div>
+   </div>
   </div>
 </main>
 <dialog id="how">
@@ -142,11 +185,9 @@ function colour(m) {
 }
 
 function draw() {
+  if (now && now.bench) return drawBench();
   const W = canvas.clientWidth, H = canvas.clientHeight, k = window.devicePixelRatio || 1;
-  if (canvas.width !== Math.round(W * k) || canvas.height !== Math.round(H * k)) [canvas.width, canvas.height] = [Math.round(W * k), Math.round(H * k)];
-  ink.setTransform(k, 0, 0, k, 0, 0);
-  ink.fillStyle = "#000";
-  ink.fillRect(0, 0, W, H);
+  clean(W, H, k);
   if (!now) return;
   const [u, v, w, h] = now.view, [x, y] = onScreen(u - w / 2, v - h / 2);
   ink.imageSmoothingEnabled = true;
@@ -174,6 +215,13 @@ function draw() {
   }
 }
 
+function clean(W, H, k) {
+  if (canvas.width !== Math.round(W * k) || canvas.height !== Math.round(H * k)) [canvas.width, canvas.height] = [Math.round(W * k), Math.round(H * k)];
+  ink.setTransform(k, 0, 0, k, 0, 0);
+  ink.fillStyle = "#000";
+  ink.fillRect(0, 0, W, H);
+}
+
 function mark(x, y, said, W, H) {
   ink.beginPath(); ink.arc(x, y, 9, 0, 7); ink.strokeStyle = "rgb(0 0 0 / .6)"; ink.lineWidth = 4.5; ink.stroke(); ink.strokeStyle = "#ffffff"; ink.lineWidth = 2; ink.stroke();
   if (!said) return;
@@ -183,6 +231,97 @@ function mark(x, y, said, W, H) {
   ink.beginPath(); ink.roundRect(left, top, w, h, 6); ink.fillStyle = "#efefef"; ink.fill();
   ink.fillStyle = "#111111"; ink.textBaseline = "middle"; ink.fillText(said, left + 7, top + h / 2 + 0.5);
 }
+
+// ----------------------------------------------------------------- the board
+// Whoever holds it up is facing the cameras, so all of it is drawn as a mirror would show it.  The nearer edge is the longer.
+const LEANS = {left: "2,9 46,2 46,34 2,27", right: "2,2 46,9 46,27 2,34", top: "2,2 46,2 38,34 10,34", bottom: "10,2 38,2 46,34 2,34"};
+const STEPS = {both: ["1 of 3: both cameras together", "Stand two metres off, where both see the whole board"],
+               L: ["2 of 3: the left camera", "Go within half a metre of the camera on your right"],
+               R: ["3 of 3: the right camera", "Go within half a metre of the camera on your left"]};
+let kept = 0, got = -9e9, seen = -9e9, sound = null, told = {}, spoken = "";
+
+function drawBench() {
+  const W = canvas.clientWidth, H = canvas.clientHeight, b = now.bench, k = W / now.size[0];
+  clean(W, H, window.devicePixelRatio || 1);
+  ink.save();
+  if (b.state !== "ask") { ink.translate(W, 0); ink.scale(-1, 1); }
+  ink.drawImage(picture, 0, 0, W, H);
+  if (b.state === "ask" || b.asked === "both") { ink.fillStyle = "#000"; ink.fillRect(W / 2 - 1, 0, 2, H); }
+  else for (const [i, j] of b.asked === b.stage ? b.parts : []) {                              // where no corner has been yet
+    const w = W / b.grid[0], h = H / b.grid[1];
+    ink.fillStyle = "rgb(0 0 0 / .6)";
+    ink.fillRect(j * w, i * h, w + 0.5, h + 0.5);
+  }
+  const line = b.asked === "both" ? 1.5 : 3;                                                    // from two metres it is a small thing
+  for (const c of b.found || []) for (const [colour, width] of [["rgb(0 0 0 / .6)", 2 * line], [b.word === "got" ? "#0aac23" : "#ffffff", line]]) {
+    ink.beginPath();
+    for (const [u, v] of c) ink.lineTo(u * k, v * k);
+    ink.closePath(); ink.strokeStyle = colour; ink.lineWidth = width; ink.lineJoin = "round"; ink.stroke();
+  }
+  ink.restore();
+}
+
+function sayBench(b) {
+  if ($("#ask").hidden === (b.state === "ask")) { $("#panel").scrollTop = 0; window.scrollTo(0, 0); }          // from one to the other
+  $("#ask").hidden = b.state !== "ask"; $("#show").hidden = b.state === "ask";
+  for (const e of document.querySelectorAll(".leave")) e.hidden = !b.back;
+  if (b.state === "ask") {
+    if (!$("#square").value) $("#square").value = b.square;
+    if (b.why && !$("#wrong").textContent) $("#wrong").replaceChildren(note("!", b.why));
+    return;
+  }
+  const t = performance.now();
+  if (b.kept > kept) { got = t; beep(b.stage === b.asked ? [880] : [880, 1320]); }
+  kept = b.kept;
+  if (b.word !== "unseen" && b.word !== "far") seen = t;
+  const [step, there] = STEPS[b.stage] || ["", ""];
+  $("#step").textContent = step;
+  bid(!b.stage ? "That is all. Working it out" : t - got < 1000 ? "Got it" : b.asked !== b.stage || b.word === "far" || t - seen > 1000 ? there : b.word === "unseen" ? told.now || there
+    : b.word === "moving" ? "Hold it still" : b.parts.length ? "Move it to where the picture is dark" : "Lean it like one of these", t);
+  const key = b.stage + b.leans;
+  if ($("#leans").dataset.key !== key) {
+    $("#leans").dataset.key = key;
+    $("#leans").innerHTML = Object.entries(LEANS).map(([n, shape]) => { const done = !b.leans.includes(n); return `<div role="img" aria-label="${n} edge nearer${done ? ", done" : ""}"
+      class="${done ? "done" : ""}"><svg viewBox="0 0 48 36"><polygon points="${shape}"/></svg></div>`; }).join("");
+  }
+  const hint = b.why || (b.stage === "both" ? "Lean it each of these four ways." : "Take it to every part of the picture, and lean it each of these four ways.")
+    + " It takes each picture by itself, once the board is still: rest it on something. Keep your fingers on its white edge. " + b.kept + " so far.";
+  if ($("#hint").textContent !== hint) $("#hint").textContent = hint;
+}
+
+// what to do next: on the screen at once, and out loud when it has stood for a second, for whoever is too far off to read it
+function bid(text, t) {
+  if (told.now !== text) told = {now: text, since: t};
+  $("#do").textContent = text;
+  if (t - told.since < 1000 || spoken === text || text === "Got it" || !sound || !window.speechSynthesis) return;
+  spoken = text;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}
+
+// a tone for each picture kept: whoever holds the board is not looking at the phone
+function beep(tones) {
+  if (!sound) return;
+  tones.forEach((f, i) => {
+    const o = sound.createOscillator(), g = sound.createGain(), t = sound.currentTime + 0.16 * i;
+    o.frequency.value = f; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    o.connect(g).connect(sound.destination); o.start(t); o.stop(t + 0.15);
+  });
+}
+
+const number = (e) => e.value.trim() === "" ? null : Number(e.value.replace(",", "."));
+$("#ask").onsubmit = async (e) => {
+  e.preventDefault();
+  try { sound = sound || new AudioContext(); sound.resume(); } catch {}                       // only a finger may start one
+  const square = number($("#square")), apart = number($("#apart"));
+  if (!(square > 0 && apart > 0)) return $("#wrong").replaceChildren(note("!", "Give both as plain numbers, in millimetres."));
+  let why = "The camera does not answer";
+  try { why = await post("bench", {square, apart}); } catch {}
+  $("#wrong").replaceChildren(...(why ? [note("!", why)] : []));
+  kept = 0; spoken = "";
+};
+$("#again").onclick = () => post("bench");
+for (const e of document.querySelectorAll(".leave")) e.onclick = () => post("bench", {leave: true});
 
 // ----------------------------------------------------------------- the panel
 function sayMiddle() {
@@ -229,12 +368,13 @@ function sayState(s) {
   } else if (w.state === "working") out.push(note("…", "You can stop. Working the calibration out; the picture goes on with the old one meanwhile."));
   else if (w.state === "good") out.push(note("✓", "Recalibrated: " + w.why + "."));
   else if (w.state === "refused") out.push(note("✕", "Kept the old calibration. " + w.why[0].toUpperCase() + w.why.slice(1) + "."));
-  if (s.moved && w.state !== "asked" && w.state !== "walking" && w.state !== "working")
-    out.push(note("!", "The cameras have moved since they were calibrated, so the errors shown are larger. Recalibrate to put that right."));
+  if ((s.moved || s.rough) && !["asked", "walking", "working"].includes(w.state))
+    out.push(note("!", s.rough ? "The board has it roughly right. Take it outside and recalibrate by walking, and far things come out several times better."
+      : "The cameras have moved since they were calibrated, so the errors shown are larger. Recalibrate to put that right."));
   const html = out.map((e) => e.outerHTML).join("");
   if (html !== notes) { $("#notes").replaceChildren(...out); notes = html; }                  // said once, not at every look
   $("#recalibrate").disabled = ["asked", "walking", "working"].includes(w.state);
-  $("#recalibrate").hidden = $("#recalibrate").disabled;
+  $("#recalibrate").hidden = $("#rebench").hidden = $("#recalibrate").disabled;
   if (s.hundred) $("#state").textContent = "At 100 m it is good to " + s.hundred.toFixed(1) + " m." + (s.rate ? " " + s.rate.toFixed(s.rate < 3 ? 1 : 0) + " looks a second." : "");
 }
 
@@ -280,7 +420,7 @@ function closer(w, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
 for (const z of ZOOMS) {
   const b = el("button", "", z + "×");
   b.value = z;
-  b.onclick = () => now && look(view.u, view.v, now.size[0] / z);
+  b.onclick = () => view && look(view.u, view.v, now.size[0] / z);
   $("#zoom").append(b);
 }
 
@@ -288,12 +428,13 @@ const fingers = new Map();
 let moved = 0;
 const place = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 canvas.addEventListener("pointerdown", (e) => {
+  if (!view) return;
   if (!fingers.size) moved = 0;
   fingers.set(e.pointerId, place(e));
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener("pointermove", (e) => {
-  if (!now || !fingers.has(e.pointerId)) return;
+  if (!view || !fingers.has(e.pointerId)) return;
   const was = [...fingers.values()], from = fingers.get(e.pointerId), to = place(e);
   moved += Math.hypot(to[0] - from[0], to[1] - from[1]);
   if (was.length === 1 && moved < 8) return;               // a finger never lies quite still
@@ -308,14 +449,14 @@ canvas.addEventListener("pointermove", (e) => {
 const lift = (e) => {
   const alone = fingers.size === 1 && fingers.delete(e.pointerId);
   fingers.delete(e.pointerId);
-  if (alone && moved < 8 && e.type === "pointerup" && now) pin(...inCamera(...place(e)));
+  if (alone && moved < 8 && e.type === "pointerup" && view) pin(...inCamera(...place(e)));
   if (alone === false) moved = 99;                         // the last finger of two to go is not a tap
 };
 canvas.addEventListener("pointerup", lift);
 canvas.addEventListener("pointercancel", lift);
-canvas.addEventListener("wheel", (e) => { e.preventDefault(); if (now) closer(view.w * 1.2 ** Math.sign(e.deltaY), ...place(e)); }, {passive: false});
+canvas.addEventListener("wheel", (e) => { e.preventDefault(); if (view) closer(view.w * 1.2 ** Math.sign(e.deltaY), ...place(e)); }, {passive: false});
 canvas.addEventListener("keydown", (e) => {
-  if (!now) return;
+  if (!view) return;
   const by = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[e.key];
   if (by) look(view.u + by[0] * view.w / 20, view.v + by[1] * view.w / 20, view.w);
   else if (e.key === "+" || e.key === "=") closer(view.w / 2);
@@ -340,11 +481,13 @@ async function pin(u, v) {
   draw();
   setTimeout(() => { if (touched === mine) { touched = null; draw(); } }, 2000);
 }
-$("#pin").onclick = () => now && pin(view.u, view.v);
+$("#pin").onclick = () => view && pin(view.u, view.v);
 
 $("#recalibrate").onclick = () => $("#how").showModal();
+$("#rebench").onclick = () => post("bench");
 for (const b of document.querySelectorAll("#how button")) b.onclick = () => { $("#how").close(); if (b.value === "yes") post("walk"); };
 
+const wait = (why) => { $("#waiting").hidden = false; $("#waiting").textContent = why; };
 const rest = (ms) => new Promise((done) => setTimeout(done, ms));
 async function watch() {
   for (;;) {
@@ -354,27 +497,33 @@ async function watch() {
       asking = new AbortController();
       const s = await (await fetch("look?" + q, {signal: asking.signal})).json();
       if (!s.jpg) {                                        // no look yet, or none any more
-        if (now) sayState({...now, ...s}); else $("#waiting").textContent = s.trouble || "Waiting for the cameras";
+        if (view) sayState({...now, ...s}); else wait(s.trouble || "Waiting for the cameras");
         await rest(1000);
         continue;
       }
       const next = new Image();
       next.src = "data:image/jpeg;base64," + s.jpg;
       await next.decode();
-      const first = !now;
       now = s; picture = next;
-      if (first) {
+      $("#view").style.aspectRatio = s.size[0] + " / " + s.size[1];
+      $("#waiting").hidden = true;
+      $("#panel").hidden = false;
+      $("#ranges").hidden = !!s.bench; $("#bench").hidden = !s.bench;
+      if (s.bench) {
+        view = null;
+        draw(); sayBench(s.bench);
+        continue;
+      }
+      if (!view) {                                         // the first of the ranges
         view = {u: s.view[0], v: s.view[1], w: s.view[2]};
-        $("#view").style.aspectRatio = s.size[0] + " / " + s.size[1];
-        $("#waiting").hidden = true;
-        $("#panel").hidden = false;
         sayZoom();
       }
       if (touched && touched.name && s.pins.some((p) => p.name === touched.name)) touched = null;
       draw(); sayScale(); sayMiddle(); sayPins(); sayState(s);
     } catch (e) {
       if (e.name === "AbortError") continue;
-      if (now) sayState({...now, trouble: "The camera does not answer. Is this phone still on its Wi-Fi?"}); else $("#waiting").textContent = "The camera does not answer";
+      const lost = "The camera does not answer. Is this phone still on its Wi-Fi?";
+      if (view) sayState({...now, trouble: lost}); else wait(lost);
       await rest(1000);
     }
   }

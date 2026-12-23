@@ -80,6 +80,7 @@ class StereoRig:
     # there to be found as much as what has moved since (bench.py fills it in)
     bench_sigma: np.ndarray = field(default_factory=lambda: np.zeros(NC))
     rolling: bool = False              # the sensors read out line by line, top to bottom, together
+    cameras: tuple = (0, 1)            # the numbers the computer they are plugged into has for the left and the right one
 
     # ------------------------------------------- the bench values, moved by c
     @property
@@ -212,7 +213,7 @@ class StereoRig:
         return dict(name=self.name, left=lens(self.bench_left), right=lens(self.bench_right),
                     R=np.asarray(self.bench_R).tolist(), b=np.asarray(self.bench_b).tolist(),
                     moved=np.asarray(self.c).tolist(), moved_cov=np.asarray(self.cov).tolist(),
-                    bench_sigma=np.asarray(self.bench_sigma).tolist(), rolling=bool(self.rolling))
+                    bench_sigma=np.asarray(self.bench_sigma).tolist(), rolling=bool(self.rolling), cameras=[int(k) for k in self.cameras])
 
     @classmethod
     def from_dict(cls, d):
@@ -220,7 +221,7 @@ class StereoRig:
         return cls(lens(d["left"]), lens(d["right"]), np.array(d["R"]), np.array(d["b"]),
                    np.array(d.get("moved", np.zeros(NC))), np.array(d.get("moved_cov", np.zeros((NC, NC)))),
                    d.get("name", "stereo"), np.array(d.get("bench_sigma", np.zeros(NC))),
-                   bool(d.get("rolling", False)))
+                   bool(d.get("rolling", False)), tuple(d.get("cameras", (0, 1))))
 
 
 def read(path):

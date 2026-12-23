@@ -1,14 +1,19 @@
 """The camera in the field: what is run on the Raspberry Pi, or on any
 computer the pictures are copied to.
 
+    python3 -m stereo.field live                            ranges as you point it, on a web page for the phone in your hand.
+                                                            The first time it leads through the calibration
+    python3 -m stereo.field board    board.pdf              the chessboard that takes, to print
+
+and what that is made of, one at a time:
+
     python3 -m stereo.field capture  DIR --count 5          two cameras -> a folder of pairs
-    python3 -m stereo.field bench    DIR --board 9x6 --square 25     a printed board -> rig.json
+    python3 -m stereo.field bench    DIR --square 33        pictures of the board -> rig.json
     python3 -m stereo.field walk     DIR --rig rig.json     pairs from several places -> rig.json, recalibrated
     python3 -m stereo.field known    DIR --rig rig.json --at 1700 1210 --range 412     one known distance does it too
     python3 -m stereo.field measure  DIR --rig rig.json     ranges, with their error, and a picture of them
     python3 -m stereo.field sharp    DIR --rig rig.json     how many of the lens's pixels are worth having
     python3 -m stereo.field drift    DIR                    a still scene for an hour: what the warmth moves
-    python3 -m stereo.field live     --rig rig.json         ranges as you point it, on a web page for the phone in your hand
 
 Every one that reads pictures takes --shrink 2, for a lens that `sharp` finds
 too soft for its sensor: the errors quoted are those of a picture sharp to

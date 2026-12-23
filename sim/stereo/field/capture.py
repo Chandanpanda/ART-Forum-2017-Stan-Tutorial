@@ -37,19 +37,21 @@ def _cpu_temperature():
 class Cameras:
     """Both cameras, running, with one exposure between them."""
 
-    def __init__(self, left=0, right=1, size=None, settle_s=2.0, hold=True):
+    def __init__(self, left=0, right=1, size=None, settle_s=2.0, hold=True, shrink=1):
+        """size: px, (across, down); without it the sensor's own, divided by
+        `shrink`."""
         from picamera2 import Picamera2
         info = Picamera2.global_camera_info()
         if len(info) < 2:
             raise RuntimeError("%d camera(s) found; two are needed" % len(info))
-        self.sensor, self.hold = info[left]["Model"], hold
+        self.sensor, self.hold, self.numbers = info[left]["Model"], hold, (left, right)
         if info[right]["Model"] != self.sensor:
             # Camera Module 2 changed from the IMX219 to the IMX355 in November 2026
             raise RuntimeError("the two cameras are different: %s and %s.  A pair has to be two of the same"
                                % (self.sensor, info[right]["Model"]))
         from libcamera import controls
         self.cams = [Picamera2(k) for k in (left, right)]
-        self.size = tuple(size or self.cams[0].sensor_resolution)
+        self.size = tuple(size or (n // shrink for n in self.cams[0].sensor_resolution))
         if any("SyncMode" not in c.camera_controls for c in self.cams):
             raise RuntimeError("this libcamera cannot keep two cameras in step: update Raspberry Pi OS")
         role = controls.rpi.SyncModeEnum
@@ -57,6 +59,7 @@ class Cameras:
             c.configure(c.create_still_configuration(main={"size": self.size, "format": "YUV420"}, buffer_count=4, controls={
                 "Sharpness": 0.0, "NoiseReductionMode": 0, "FrameRate": FPS, "SyncMode": mode,
                 "AeExposureMode": controls.AeExposureModeEnum.Short}))
+        self.readout_us = self.cams[0].camera_controls["FrameDurationLimits"][0]       # of the mode it is now in, whose lines take that long
         for c in reversed(self.cams):                             # the one that follows has to be listening
             c.start()
         for r in [c.wait(j) for c, j in [(c, c.capture_sync_request(wait=False)) for c in self.cams]]:
@@ -90,10 +93,17 @@ class Cameras:
         for r in got:
             ims.append(r.make_array("main")[:H, :W].copy())       # the Y plane comes first
             r.release()
-        return ims[0], ims[1], dict(t=time.time(), sensor=self.sensor, exposure_us=taken["ExposureTime"],
-                                    gain=taken["AnalogueGain"], temp_L=meta[0].get("SensorTemperature"),
+        return ims[0], ims[1], dict(t=time.time(), sensor=self.sensor, cameras=self.numbers, readout_us=self.readout_us,
+                                    exposure_us=taken["ExposureTime"], gain=taken["AnalogueGain"], temp_L=meta[0].get("SensorTemperature"),
                                     temp_R=meta[1].get("SensorTemperature"), temp_cpu=_cpu_temperature(),
                                     apart_us=apart * 1e6)
+
+    def swap(self):
+        """They turn out to be plugged in the other way round."""
+        self.cams, self.numbers = self.cams[::-1], self.numbers[::-1]
+        if not self.hold:
+            self.cams[0].set_controls({"AeEnable": True})
+            self.cams[1].set_controls(self.exposure)
 
     def close(self):
         for c in self.cams:

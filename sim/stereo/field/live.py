@@ -1,7 +1,7 @@
 """The picture with ranges on it, on a phone.
 
-    python3 -m stereo.field live --rig rig.json                  # on the Pi
-    python3 -m stereo.field live --rig rig.json --from walk1     # on anything, as a rehearsal
+    python3 -m stereo.field live                       # on the Pi; the calibration is rig.json, or --rig
+    python3 -m stereo.field live --from walk1          # on anything, as a rehearsal
 
 NOT YET RUN ON HARDWARE, any more than capture.py, where its pictures come
 from.  Played from a folder it is tested, the page included (check_live).
@@ -11,6 +11,9 @@ asks for the next one after the one it has, and says which part of the view it
 is showing: that part is cut out of the full-size picture for it.  A person
 100 m off is 7 pixels wide, and a phone that shows the whole view gives them
 two.
+
+A PAIR NOBODY HAS CALIBRATED starts at the board: the page asks for its
+measures, leads through holding it up (guide.py), and goes on to the ranges.
 
 A FINGER LANDS ON WHAT IS ON THE SCREEN, and by then the camera has seen
 more.  So the last few looks are kept, a touch is read on the one that was
@@ -41,11 +44,12 @@ from urllib.parse import parse_qsl, urlsplit
 import cv2
 import numpy as np
 
-from .. import rig as rigs
+from .. import match, rig as rigs
 from ..bundle import CALIBRATION_FLOOR_PX
 from ..match import MATCH_PX
 from ..quick import Look, Quick, Reading, metres
-from . import pairs, tasks
+from . import board, guide, pairs, tasks
+from .guide import Guide
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACROSS = 820              # px, the picture sent: what a phone shows of it
@@ -61,10 +65,13 @@ class Folder:
     back, so that what is followed stays in view."""
 
     def __init__(self, ps, every_s=0.5):
-        self.ps, self.every_s, self.k, self.due = ps, every_s, 0, 0.0
+        self.ps, self.every_s, self.k, self.due, self.swapped = ps, every_s, 0, 0.0, False
 
     def rewind(self):
         self.k = 0
+
+    def swap(self):
+        self.swapped = not self.swapped
 
     def pair(self):
         time.sleep(max(0.0, self.due - time.monotonic()))
@@ -73,7 +80,7 @@ class Folder:
         k = self.k % max(2 * n - 2, 1)
         self.k += 1
         p = self.ps[min(k, 2 * n - 2 - k)]
-        return (*p.read(), p.meta)
+        return (*p.read()[::-1 if self.swapped else 1], p.meta)
 
     def close(self):
         pass
@@ -118,6 +125,15 @@ class Shown:
     pins:  list                     # (name, where it is in this look or None, Reading, whether that was read in this look)
 
 
+@dataclass
+class Held:
+    """One look while the board is held up."""
+    id:    int
+    size:  tuple                    # px, of the picture or of the two side by side
+    jpg:   bytes
+    bench: dict                     # what the page is to say
+
+
 class Live:
     """The cameras (or a folder), the calibration, what has been seen lately
     and what is being followed.  `run` goes round in a thread of its own;
@@ -131,6 +147,7 @@ class Live:
         self.pins, self.names = [], (chr(65 + k % 26) for k in itertools.count())
         self.when = collections.deque(maxlen=10)              # when the last looks went up
         self.walk = dict(state="none")
+        self.bench, self.guide, self.apart = None if os.path.exists(rig_path) else dict(state="ask"), None, None
         self.new = threading.Condition()                      # held to change any of the above
         self.asked = time.monotonic()
 
@@ -144,13 +161,14 @@ class Live:
                     getattr(self.source, "rewind", lambda: None)()
             try:
                 L, R, meta = self.source.pair()
-                self.see(L, R)
-                self.step(L, R, meta)
+                if self.bench:
+                    self.hold_up(L, R, meta)
+                else:
+                    self.see(L, R)
+                    self.step(L, R, meta)
                 self.trouble = ""
             except Exception as e:                    # whatever it was, the next pair may well be all right
-                if not isinstance(e, (RuntimeError, ValueError, OSError)):      # those are said in words by whoever raised them
-                    traceback.print_exc()
-                self.trouble = str(e)
+                self.trouble = in_words(e)
                 time.sleep(1.0)
             with self.new:
                 self.new.notify_all()
@@ -169,6 +187,60 @@ class Live:
                                                                  for p in self.pins]))
             self.when.append(now)
 
+    # --------------------------------------------------------------- the board
+    def hold_up(self, L, R, meta):
+        """One look while the board is asked for, and the calibration when it
+        has been shown all round."""
+        g, tell, found, now = self.guide, dict(self.bench or {}), {}, time.monotonic()
+        stage = g.stage if g else "both"
+        if g:
+            found = g.look(L, R, meta, now)
+            if g.word == "swapped":
+                self.source.swap()
+                return
+        ims = [im for s, im in (("L", L), ("R", R)) if stage in ("both", s)]
+        H, W = L.shape
+        k = max(1, W // ACROSS)
+        jpg = cv2.imencode(".jpg", np.hstack([match.shrink(im, k) for im in ims]), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        if g:
+            across, down = g.board
+            edge = [0, across - 1, across * down - 1, across * (down - 1)]
+            left = g.todo.get(g.stage, set())
+            tell.update(stage=g.stage, asked=stage, kept=g.kept, word=g.word, why=g.why, grid=(guide.ACROSS, guide.DOWN),
+                        parts=[q for q in left if isinstance(q, tuple)], leans=[q for q in guide.LEANS if q in left],
+                        found=[(c[edge] + 0.5 + [W * i, 0]).tolist() for i, c in enumerate(found.values()) if c is not None])
+        with self.new:
+            self.kept.append(Held(next(self.ids), (W * len(ims), H), jpg, tell))
+            self.when.append(now)
+        if g and not g.stage:
+            try:
+                rigs.write(g.rig(self.apart), self.out)
+            except Exception as e:                    # its pictures are kept, for `bench` to be tried on; here it starts over
+                self.bench, self.guide = dict(state="ask", why=in_words(e)), None
+                return
+            with self.new:
+                self.rig_path, self.quick, self.guide, self.bench, self.walk, self.pins = self.out, None, None, None, dict(state="none"), []
+
+    def start_bench(self, square=None, apart=None):
+        """square, apart: mm, off a rule.  Without them it asks; words come
+        back when they cannot be right."""
+        if square is None:
+            self.guide, self.bench = None, dict(state="ask")
+            return ""
+        if not 5 <= square <= 500:
+            return "A square of %g mm?  It is 33 mm on A3." % square
+        if apart is not None and not 20 <= apart <= 5000:
+            return "The lenses %g mm apart?  Measure from the middle of one to the middle of the other." % apart
+        self.apart = apart and apart / 1e3
+        self.guide = Guide(os.path.join(os.path.dirname(self.out), "boards", time.strftime("%Y%m%d-%H%M%S")), square / 1e3)
+        self.bench = dict(state="showing")
+        return ""
+
+    def leave_bench(self):
+        """Back to the ranges, if there is a calibration to have them by."""
+        if os.path.exists(self.rig_path):
+            self.guide = self.bench = None
+
     # ------------------------------------------------------- the ones that ask
     def newer(self, after, wait_s=10.0):
         """The latest look, once there is one after `after`; None if none
@@ -186,6 +258,9 @@ class Live:
     def tell(self, shown, u=None, v=None, w=None):
         """All a browser needs to show the part of a look w pixels wide round
         (u, v)."""
+        if isinstance(shown, Held):
+            return dict(id=shown.id, size=shown.size, jpg=base64.b64encode(shown.jpg).decode(), bench=dict(
+                shown.bench, back=os.path.exists(self.rig_path), square=board.drawing()[1]), **self.state())
         q, k = shown.quick, shown.look
         W, H = q.rig.size
         im, view = q.cut(k, *(b if a is None else a for a, b in ((u, W / 2), (v, H / 2), (w, W))), ACROSS)
@@ -203,13 +278,14 @@ class Live:
                     hundred=metres(q.rig, W / 2, H / 2, q.rig.disparity(100.0), px)[1],
                     scale=(float(q.rig.range(q.d_max)), float(q.rig.range(10 * px))),      # from the nearest to where a tenth is wrong
                     moved=bool(k.shift_px > CALIBRATION_FLOOR_PX),
+                    rough=bool(q.calibration_px(W / 2, H / 2, 0.0)[0] > 2 * CALIBRATION_FLOOR_PX),         # it has not been walked with yet
                     jpg=base64.b64encode(cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 80])[1]).decode(), **self.state())
 
     def touch(self, id, u, v):
         """Read what is at (u, v) of that look, and follow it from then on."""
         with self.new:
             shown = next((s for s in self.kept if s.id == id), self.kept[-1] if self.kept else None)
-        r = shown and shown.quick.read(shown.look, u, v)
+        r = isinstance(shown, Shown) and shown.quick.read(shown.look, u, v)
         if not r:
             return None
         now = time.monotonic()
@@ -223,7 +299,8 @@ class Live:
         with self.new:
             self.pins = [p for p in self.pins if p.name != name]
             for s in self.kept:
-                s.pins = [p for p in s.pins if p[0] != name]
+                if isinstance(s, Shown):
+                    s.pins = [p for p in s.pins if p[0] != name]
 
     # ---------------------------------------------------------------- the walk
     def walking(self):
@@ -267,6 +344,14 @@ class Live:
             self.new.notify_all()
 
 
+def in_words(e):
+    """These are said in words by whoever raised them; of the others, how it
+    came about goes to the terminal."""
+    if not isinstance(e, (RuntimeError, ValueError, OSError)):
+        traceback.print_exc()
+    return str(e)
+
+
 def say(r):
     """A Reading for a browser; without m it is only known to be beyond `least`."""
     return dict(at=(r.u, r.v), least=r.least_m, **(dict(m=r.range_m, s=r.sigma_m) if np.isfinite(r.range_m) else {}))
@@ -291,6 +376,8 @@ class Browser(BaseHTTPRequestHandler):
         at = urlsplit(self.path)
         if at.path == "/":
             return self.answer(self.page, "text/html; charset=utf-8")
+        if at.path == "/board.pdf":
+            return self.answer(board.pdf(), "application/pdf")
         if at.path != "/look":
             return self.answer({}, status=404)
         q = {k: float(x) for k, x in parse_qsl(at.query)}
@@ -300,7 +387,8 @@ class Browser(BaseHTTPRequestHandler):
     def do_POST(self):
         a = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         do = {"/pin": lambda: self.live.touch(int(a["id"]), float(a["u"]), float(a["v"])), "/unpin": lambda: self.live.forget(a["name"]),
-              "/walk": self.live.start_walk}.get(self.path)
+              "/walk": self.live.start_walk, "/bench": lambda: self.live.leave_bench() if a.get("leave") else self.live.start_bench(
+                  *(a.get(k) if a.get(k) is None else float(a[k]) for k in ("square", "apart")))}.get(self.path)
         self.answer(dict(done=do()) if do else {}, status=200 if do else 404)
 
     def handle_one_request(self):
@@ -334,17 +422,26 @@ def addresses(port):
 
 
 def serve(rig_path, folder, out, nearest, shrink, port, which, print=print):
+    rig = rigs.read(rig_path) if os.path.exists(rig_path) else None
     if folder:
-        ps = pairs.load(folder, shrink)
+        ps = pairs.load(folder, shrink or 1)
         live = Live(rig_path, Folder(ps), out, nearest, min(len(ps), STEPS), 0.0)
     else:
         from .capture import Cameras
-        W, H = rigs.read(rig_path).size
-        live = Live(rig_path, Cameras(*which, size=(W // shrink, H // shrink), hold=False), out, nearest)
+        if rig:
+            shrink = shrink or 1
+            size = rig.size[0] // shrink, rig.size[1] // shrink
+        else:                                                 # read out in twos, unless told: all that small lenses resolve
+            size = None
+            shrink = shrink or 2
+        cams = Cameras(*(which or (rig.cameras if rig else (0, 1))), size=size, shrink=shrink, hold=False)
+        live = Live(rig_path, cams, out, nearest)
     web = server(live, port)
     looking = threading.Thread(target=live.run, daemon=True)
     looking.start()
     print("On a phone on the same Wi-Fi, open  %s\nAnyone on that Wi-Fi can.  Ctrl-C stops it." % "  or  ".join(addresses(port)))
+    if rig is None:
+        print("There is no calibration in %s yet, so it begins with that: have a chessboard printed (python3 -m stereo.field board board.pdf)" % rig_path)
     try:
         web.serve_forever()
     except KeyboardInterrupt:

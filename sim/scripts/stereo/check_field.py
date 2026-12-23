@@ -3,9 +3,9 @@ real camera, rehearsed with one whose every number is known.
 
     python3 sim/scripts/stereo/check_field.py [-v]
 
-   1  bench: from pictures of a chessboard, near for each lens and further
-      off for the pair, the two lenses and their pose come back close enough
-      for `walk` to finish from there
+   1  bench: from pictures of a chessboard that is bent, as guide.py would
+      have them taken, the two lenses and their pose come back close enough
+      for `walk` to finish from there.  Must fail: taking it for flat
    2  walk: from that rig.json, five pairs a step apart, the disparity error
       far off is under the floor the budget quotes, and the tool says it is
       good.  Must fail: the same with only one lens calibrated on the bench
@@ -27,48 +27,20 @@ import sys
 import tempfile
 from dataclasses import replace
 
-from common import BOARD, F, Report, SQUARE, W, board_poses, camera, np, parallel, place, rodrigues, shot, step
+from common import BOARD, F, Report, SQUARE, W, camera, corners, held_up, lens_error, np, parallel, place, sheet_shot, shot, step
 from batline.rig.lens import angle_between
 from stereo import rig as rigs, scene
 from stereo.field import bench, pairs, tasks
 
 check = Report("check_field")
 SEED = 3
+BOW = 2.5e-3                  # m: a sheet of card that has been leaning against a wall
 
 
 # ================================================================= RENDERING
-def chessboard():
-    """The board as a texture: a texel is half a millimetre."""
-    per = 80
-    t = np.full((1025, 1025), 0.9, np.float32)
-    x0, y0 = 512 - per * (BOARD[0] + 1) // 2, 512 - per * (BOARD[1] + 1) // 2
-    for i in range(BOARD[1] + 1):
-        for j in range(BOARD[0] + 1):
-            if (i + j) % 2:
-                t[y0 + i * per:y0 + (i + 1) * per, x0 + j * per:x0 + (j + 1) * per] = 0.05
-    return scene.Texture(t), per / SQUARE
-
-
-def board_shot(job):
-    """One camera's picture of the board, held at a pose in its own frame, or
-    of the pair's in the left's."""
-    rig, side, pos, turn, seed = job
-    tex, per_m = chessboard()
-    T = rodrigues(turn)
-    if side == "R":                                    # the pose was given in the right camera's own frame
-        T, pos = rig.R.T @ T, rig.R.T @ pos + rig.b
-    s = scene.Scene([scene.Board(pos, T[:, 0], T[:, 1], (BOARD[0] + 2) * SQUARE, (BOARD[1] + 2) * SQUARE, tex, per_m, (512.0, 512.0))], sky=0.35)
-    if side in "LR":
-        lens, R, C = (rig.left, np.eye(3), np.zeros(3)) if side == "L" else (rig.right, rig.R, rig.b)
-        im = s.render(lens, R, C, seed=seed)
-        blank = np.zeros_like(im)
-        return (im, blank) if side == "L" else (blank, im)
-    return scene.shoot(s, rig, seed=seed)
-
-
 def render(job):
     kind, j = job
-    return board_shot(j) if kind == "board" else shot(j)
+    return sheet_shot(j) if kind == "board" else shot(j)
 
 
 def save_all(folder, shots, meta=lambda k: {}):
@@ -113,7 +85,7 @@ def main():
     at = lambda n: os.path.join(tmp, n)
 
     # everything there is to render, at once
-    boards = [(built, side, pos, turn, 100 + k) for k, (side, pos, turn) in enumerate(board_poses(rng))]
+    boards = [(built, *p, BOW, 100 + k, None) for k, p in enumerate(held_up(built, rng, corners(BOW))[1])]
     motions = [step(k) for k in range(5)]
     walks = [(SEED, truth, m, 10 * k, None) for k, m in enumerate(motions)]
     yaws = np.array([0.0, 0.3e-3, 0.8e-3])
@@ -130,8 +102,15 @@ def main():
     # 1 ----------------------------------------------------------------- bench
     said = []
     got = bench.calibrate(pairs.load(at("board")), BOARD, SQUARE, np.linalg.norm(built.bench_b), say=said.append)
-    f_err = [abs(getattr(got, s).fx / getattr(built, s).fx - 1) for s in ("bench_left", "bench_right")]
-    check("bench: both focal lengths within 0.3% (1)", max(f_err) < 3e-3, "%s; %s" % (np.round(f_err, 5), said[-1]))
+    keep, bench.BOW_M, bench.PRINT_M = (bench.BOW_M, bench.PRINT_M), 1e-7, 1e-7
+    flat = {}
+    for s in "LR":
+        flat[s] = [bench.find_board(p.read()["LR".index(s)], BOARD) for p in pairs.load(at("board"))]
+    flat = bench.as_rig(bench.adjusted(flat, built.size, BOARD, SQUARE), built.size)
+    bench.BOW_M, bench.PRINT_M = keep
+    e, f = ([lens_error(getattr(r, s), getattr(built, s)) for s in ("bench_left", "bench_right")] for r in (got, flat))
+    check("bench: each lens within half a pixel over the picture (1)", max(e) < 0.5, "%s px, from %d pictures; %s" % (np.round(e, 2), n, "; ".join(said[-4:])))
+    check("must fail: taking the board for flat (1)", min(f) > 5 * max(e), "%s px" % np.round(f, 2))
     turn = np.radians(angle_between(got.bench_R, built.bench_R))
     check("bench: the pair's pose within what walk is told to look for (1)", turn < bench.POSE_RAD, "%.2f mrad" % (1e3 * turn))
     with open(at("rig.json"), "w") as f:

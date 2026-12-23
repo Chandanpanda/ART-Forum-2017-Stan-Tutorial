@@ -95,6 +95,8 @@ def through(rig, L, R, u, v, d, dx=0.0, dy=0.0, rows=None):
     window was given; said of the window's middle it is wrong by the slope's
     error times the distance.  On the ground close by that was 0.9 px and this
     way is 0.4 (check_live)."""
+    if not np.size(u):                                  # a hand over the lens: there is not even noise to look for
+        return match.Matches(*[np.zeros(0)] * len(fields(match.Matches)))
     f, k = rig.f, WINDOW // 2 + 5                       # the reading kernel reaches four past the window
     d, dx, dy = (np.broadcast_to(np.asarray(q, float), np.shape(u)) for q in (d, dx, dy))
     x, y = rig.norm(u, v)

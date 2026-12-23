@@ -14,6 +14,8 @@ optional and so is everything in it:
     temp_L, temp_R   C, the sensors' own thermometers
     temp_cpu    C
     sensor      the sensor's name, the same in both
+    cameras     the numbers the two have on their computer, the left one's first
+    readout_us  from the first line of a picture to the last
 """
 import json
 import os

@@ -2,7 +2,7 @@
 sim/stereo, and after one to what it stands on (sim/spine, truss/mount.py,
 batline/rig/lens.py).
 
-    python3 sim/scripts/stereo/check_all.py          # about twelve minutes on four cores
+    python3 sim/scripts/stereo/check_all.py          # about nine minutes on four cores
     python3 sim/scripts/stereo/check_all.py -v       # and every line of each
 
 Cheapest first.  road_evidence.py, which tries the same code on real cameras
@@ -20,8 +20,9 @@ SUITES = [
     ("check_scene", "the renderer the picture suites are judged by"),
     ("check_match", "one match: its bias, its scatter and the ones that are wrong"),
     ("check_bundle", "the solver, on points whose every pixel is known"),
-    ("check_live", "ranges as you point it: the quick matcher, the page and its server"),
     ("check_field", "what is run in the field, on a folder of rendered pictures"),
+    ("check_bench", "the chessboard, the two lenses out of its corners, and the guide that asks for it"),
+    ("check_live", "ranges as you point it: the quick matcher, the page and its server"),
     ("check_calibration", "calibrating by walking, on rendered pictures"),
 ]
 

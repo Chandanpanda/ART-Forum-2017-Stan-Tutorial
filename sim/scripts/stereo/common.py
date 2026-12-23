@@ -14,7 +14,7 @@ import numpy as np
 
 from batline.rig.lens import Lens, rodrigues
 from stereo import drift, match, rig as rigs, scene, tracks
-from stereo.field import bench
+from stereo.field import bench, board, guide
 
 cv2.setNumThreads(1)
 WORKERS = max(1, min(4, os.cpu_count() or 1))
@@ -69,24 +69,119 @@ def camera(seed, how=drift.Drift()):
     return drift.drifted(bench, how, rng), bench
 
 
-BOARD, SQUARE = (9, 6), 0.040            # the chessboard: inner corners, m; A3
+BOARD = board.BOARD
+SQUARE = board.drawing("A3")[1] / 1e3      # m: the chessboard as `python3 -m stereo.field board` prints it
 
 
-def board_poses(rng):
-    """How it is held up: near and leaning for each lens on its own, into the
-    corners; further off for the two together.  (which cameras, the board's
-    middle in front of them, its turn.)"""
+def anyhow(rng, near):
+    """(the board's middle, its turn) in front of a camera, as someone waves it
+    about: a third of the picture across to most of it, or a couple of metres
+    off; anywhere in the picture; leaning up to 50 degrees any way."""
+    z = BOARD[0] * SQUARE * F / (W * rng.uniform(0.35, 0.8)) if near else rng.uniform(1.6, 2.8)
+    way, lean = rng.uniform(0, 2 * np.pi), np.radians(rng.uniform(0, 50))
+    x, y = rng.uniform(-0.6, 0.6), rng.uniform(-0.45, 0.45)
+    return np.array([x * z, y * z, z]), rodrigues([lean * np.cos(way), lean * np.sin(way), 0]) @ rodrigues([0, 0, rng.normal(0, 0.1)])
+
+
+def held_up(rig, rng, obj, corner_px=0.05, creep_px=0.0, most=2000):
+    """The board waved about before the pair until guide.py has all it asks
+    for, corners and no pictures.  obj: `corners`.  Returns (the Guide, for
+    each it kept: (stage, middle, turn))."""
+    g, poses = guide.Guide("", SQUARE), []
+    g.size = W, H
+    for k in range(most):
+        stage = g.stage
+        if stage is None:
+            break
+        pos, turn = anyhow(rng, stage != "both")
+        X = obj @ turn.T + pos
+        X = X + [BASELINE / 2, 0, 0] if stage == "both" else X @ rig.R + rig.b if stage == "R" else X
+        c = {s: q for s, q in as_seen(rig, X, rng, corner_px, creep_px).items() if stage in ("both", s)}
+        n = g.kept
+        for t in (0.0, 0.5):                                   # held still for two looks
+            g.judge(c, k + t)
+        if g.kept > n:
+            poses.append((stage, pos, turn))
+    return g, poses
+
+
+PER_MM, STRIPS = 2, 24               # texels of the sheet, and the flat strips a bent one is drawn as
+
+
+def sheet(pos, turn, bow=0.0):
+    """The printed page, held with its middle at `pos` and turned, as things
+    for scene.py.  bow: m, how far the middle of the chessboard stands out
+    towards its back from the first and last of its corners, the page bent
+    along like a tile."""
+    (across, down), a, black = board.drawing("A3")
+    im = np.full((1025, 1025), 0.9, np.float32)
+    x0, y0 = 512 - PER_MM * across // 2, 512 - PER_MM * down // 2
+    for x, y, w, h in black:
+        i, j = y0 + round(PER_MM * y), x0 + round(PER_MM * x)
+        im[i:i + PER_MM * h, j:j + PER_MM * w] = 0.05
+    tex, half = scene.Texture(im), (BOARD[0] - 1) / 2 * SQUARE
+    x = np.linspace(-0.5, 0.5, (STRIPS if bow else 1) + 1) * across / 1e3
+    z = bow * (1 - (x / half) ** 2)
+    long = np.hypot(np.diff(x), np.diff(z))
+    along = np.concatenate([[0], np.cumsum(long)])                       # on the paper, which bends and does not stretch
+    along -= along[-1] / 2
     out = []
-    for side in "LR":
-        for k in range(9):
-            z = rng.uniform(0.42, 0.62)
-            x, y = ((k % 3) - 1) * 0.26 * z, ((k // 3) - 1) * 0.17 * z
-            out.append((side, np.array([x, y, z]), np.radians(rng.uniform(-28, 28, 3) * [1, 1, 0.4])))
-    for k in range(5):
-        z = rng.uniform(1.9, 2.4)
-        out.append(("B", np.array([0.47 + rng.uniform(-0.2, 0.2), rng.uniform(-0.3, 0.3), z]),
-                    np.radians(rng.uniform(-22, 22, 3) * [1, 1, 0.4])))
+    for k, w in enumerate(long):
+        r = np.array([x[k + 1] - x[k], 0, z[k + 1] - z[k]]) / w
+        mid = np.array([x[k] + x[k + 1], 0, z[k] + z[k + 1]]) / 2
+        out.append(scene.Board(pos + turn @ mid, turn @ r, turn[:, 1], w + 1e-4, down / 1e3, tex, 1e3 * PER_MM,
+                               (511.5 + 1e3 * PER_MM * (along[k] + along[k + 1]) / 2, 511.5)))
     return out
+
+
+def sheet_shot(job):
+    """A pair's pictures of the page, with one of them left dark unless both
+    are asked for.  job: (rig, stage, middle, turn, bow, noise seed, Sensor
+    or None), stage and pose as `held_up` has them."""
+    rig, stage, pos, turn, bow, seed, sensor = job
+    if stage == "both":
+        return scene.shoot(scene.Scene(sheet(pos + [BASELINE / 2, 0, 0], turn, bow), sky=0.35), rig, sensor=sensor, seed=seed)
+    lens = rig.left if stage == "L" else rig.right
+    im = scene.Scene(sheet(pos, turn, bow), sky=0.35).render(lens, np.eye(3), np.zeros(3), sensor, seed=seed)
+    return (im, np.zeros_like(im)) if stage == "L" else (np.zeros_like(im), im)
+
+
+def corners(bow=0.0, stretch=0.0, twist=0.0):
+    """(54, 3) m: where the board's corners really are on it.  bow, twist: m,
+    how far the middle stands proud of the ends, and a corner of its
+    neighbours; stretch: how much too long it was printed."""
+    X = bench.flat(BOARD, SQUARE).astype(float)
+    X -= X.mean(0)
+    x, y = (X[:, :2] / np.abs(X[:, :2]).max(0)).T
+    X[:, 0] *= 1 + stretch
+    X[:, 2] = bow * (1 - x ** 2) + twist * x * y
+    return X
+
+
+def as_seen(rig, X, rng, corner_px=0.05, creep_px=0.0):
+    """{side: the corners in that camera's picture as cv2 counts pixels, or
+    None where they are not all in it}.  X: in the left camera's frame;
+    creep_px: 1 sigma of how far the board moves while it is read out."""
+    out = {}
+    for side, lens, Q in (("L", rig.left, X), ("R", rig.right, (X - rig.b) @ rig.R.T)):
+        out[side] = None
+        if (Q[:, 2] > 0.1).all():
+            p = np.stack(lens.pixel(Q[:, 0] / Q[:, 2], Q[:, 1] / Q[:, 2]), 1) - 0.5
+            if (p > 10).all() and (p < np.array([W, H]) - 10).all():
+                p = p + (p[:, 1:] / H - 0.5) * rng.normal(0, creep_px, 2) + rng.normal(0, corner_px, p.shape)
+                out[side] = p.astype(np.float32)
+    return out
+
+
+def lens_error(got, true):
+    """px, rms over the picture: what is wrong with a lens once it points where
+    it likes, which is the part of it that walking has to mend."""
+    u, v = (g.ravel() for g in np.meshgrid((np.arange(12) + 0.5) / 12 * W, (np.arange(9) + 0.5) / 9 * H))
+    (x, y), (X, Y) = got.ray(u, v), true.ray(u, v)
+    turn = np.concatenate([np.stack([X * Y, -(1 + X * X), Y], 1), np.stack([1 + Y * Y, -X * Y, -X], 1)])
+    e = np.r_[x - X, y - Y]
+    e = e - turn @ np.linalg.lstsq(turn, e, rcond=None)[0]
+    return F * float(np.sqrt((e ** 2).sum() / len(u)))
 
 
 def benched(seed, corner_px=0.05):
@@ -94,19 +189,7 @@ def benched(seed, corner_px=0.05):
     calibrated from corners read to corner_px instead of taken as known, and
     then moved."""
     truth, built = camera(seed)
-    rng = np.random.default_rng(5000 + seed)
-    obj = bench.flat(BOARD, SQUARE).astype(float)
-    obj -= obj.mean(0)
-    seen = {"L": [], "R": []}
-    for which, pos, turn in board_poses(rng):
-        X = obj @ rodrigues(turn).T + pos
-        if which == "R":                                       # said in the right camera's own frame
-            X = X @ built.R + built.b
-        for side, lens, Q in (("L", built.left, X), ("R", built.right, (X - built.b) @ built.R.T)):
-            p = np.stack(lens.pixel(Q[:, 0] / Q[:, 2], Q[:, 1] / Q[:, 2]), 1) - 0.5 + rng.normal(0, corner_px, (len(Q), 2))
-            whole = (Q[:, 2] > 0.1).all() and (p > 10).all() and (p < np.array([W, H]) - 10).all()
-            seen[side].append(p.astype(np.float32) if whole else None)
-    return truth, bench.from_corners(seen, (W, H), BOARD, SQUARE, np.linalg.norm(built.bench_b))
+    return truth, held_up(built, np.random.default_rng(5000 + seed), corners(), corner_px)[0].rig(np.linalg.norm(built.bench_b))
 
 
 def step(k, stride=0.9, sway=(0.6, 2.0, 1.0)):

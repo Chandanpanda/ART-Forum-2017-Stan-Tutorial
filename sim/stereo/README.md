@@ -1,0 +1,186 @@
+# `sim/stereo`: a light camera that is right at long range
+
+![The camera: two small cameras on the ends of a carbon truss, with a Raspberry Pi in the middle](camera.png)
+
+Two small cameras a metre apart on the carbon truss, and the software that
+keeps them honest. `sim/spine` answers how little the bar bends; this package
+answers what the whole camera is worth in metres at 100 m, picks the parts,
+and solves the problem that turned out to be the hard one: **no camera this
+light keeps its calibration, so it has to be able to find it again by
+itself, outdoors, in the hands of someone who has never calibrated anything.**
+
+```
+python3 sim/scripts/stereo/check_all.py         # every check, about ten minutes on four cores
+python3 sim/scripts/stereo/sweep_camera.py      # what to build, half a minute
+cd sim && python3 -m stereo.field --help        # what is run on the Raspberry Pi
+```
+
+NOTHING HERE HAS BEEN MEASURED ON OUR OWN HARDWARE YET. The matching and
+the calibration were measured on other people's cameras (Argoverse 2's stereo
+pair, judged by its lidar), the bar is a frame model, and the rest is
+rendered. "What to measure first" below is the short list that settles it.
+
+## The camera
+
+| | chosen | short | long lens |
+|---|---|---|---|
+| cameras | 2 × Camera Module 2 | 2 × Camera Module 2 | 2 × HQ sensor + 8 mm lens |
+| bar | 910 mm | 500 mm | 910 mm |
+| weight, without a computer | **64 g** | 49 g | 131 g |
+| parts for one, robu.in, 2026-12-23 | **₹6,259** | ₹5,581 | ₹21,559 |
+| view | 62° | 62° | 43° |
+| 1 σ at 100 m, lens soft / sharp | **1.9 m / 1.05 m** | 3.4 m / 1.75 m | 1.2 m / 0.86 m |
+| push on one camera before a rod buckles | 2.0 kg | 2.1 kg | 2.5 kg |
+
+A Raspberry Pi 5 adds about 50 g [VERIFY] and ₹5,449 or more. "Soft" is a lens
+that only fills every second pixel, which is what every Module 2 can be
+counted on for; one picture tells which it is (`stereo.field sharp`).
+
+`design.choose` takes the smallest product of error and weight among the bars
+that can be built and that survive handling; `chosen.py` is the record and
+`check_design` works it out again. What it says about the design:
+
+- **More carbon buys nothing.** Of the 1.9 m at 100 m, matching is 1.48,
+  what recalibrating leaves is 1.16, and the bar with its weight, the sun on
+  one side of it and a warm day is 0.45.
+- **The camera cables set the length**: 500 mm is the longest Raspberry Pi's
+  kind comes in, with the computer in the middle.
+- **Handling sets the thickness.** With 1.5 mm chords it would see as well and
+  break at 0.6 kg.
+
+## What else there is
+
+From the first page of each of robu.in's two lists on 2026-12-23 (`parts.py`
+has the links). The stereo cameras stop where this one starts to be
+interesting, because their two eyes are 12 to 15 cm apart, and beyond them
+come lidars at ten times the price and up:
+
+| | price | weight | as its maker states it |
+|---|---|---|---|
+| ZED 2i | ₹96,599 | 229 g | < 7% up to 30 m |
+| OAK-D Long Range | ₹1,00,999 | 415 g | < 8% at 27.6 m |
+| Livox Mid-360S, lidar | ₹1,25,611 | | 40 m |
+| RoboSense E1R, lidar | ₹1,71,189 | | 75 m |
+| RoboSense Fairy, lidar | ₹2,04,325 | < 350 g | 150 m, 0.5 cm |
+| Hesai XT16, lidar | ₹5,04,819 | 800 g | 120 m, 1 cm |
+| TF03-180, GRF-250, laser rangers | ₹28,998, ₹48,357 | 10.7 g (GRF-250) | 180 and 250 m, **one spot** |
+
+At those stereo cameras' own furthest rated range this one is computed to be
+off by 0.6%. A lidar is truer than any camera, and so is NODAR's stereo bar: 1 m
+long, 3.4 kg, a computer of its own, 0.19 to 0.44 m at 100 m, not sold here. So
+the claim that holds is *light, cheap and far*, not *the most accurate there
+is*.
+
+## How it keeps its calibration
+
+At 100 m one metre of range is 95 microradians between the two cameras. Elias
+et al. (2020) warmed a Pi camera v2.1 by some 35 K and saw it move by about
+1,100. The bar holds 45. **So the bar was never going to be enough, and the
+recalibration is the product.**
+
+One pair of pictures fixes pitch and roll, and cannot fix yaw, which is the
+one that is a range error: yaw looks exactly like a lens a little off centre.
+Two things close it, and both run on the same solver (`bundle.py`):
+
+- **walk**: five pairs a step apart, in any order of far and near things. Near
+  points tell how far you walked, that measures the far points, and their
+  disparity is compared with it. No target, no tape. No need to stop, but
+  bright light, because nothing here undoes motion blur.
+- **known**: one thing whose distance is known, by a laser ranger or a map.
+
+### On real roads
+
+39 drives of Argoverse 2 (`road_evidence.py`): the pairs of a few metres of
+driving went through the same code, and the car's lidar judged the result on
+the same matches read both ways. In pixels of a picture that is sharp to the
+pixel, which is what carries over to another camera:
+
+| error, px | as supplied | after 20 m |
+|---|---|---|
+| beyond 70 m: typical, rms, worst | 0.52, 0.92, 3.22 | **0.06, 0.13, 0.49** |
+| 20 to 70 m: typical, rms, worst | 0.48, 0.67, 1.57 | 0.11, 0.16, 0.56 |
+| drives the solver would not vouch for | | 1 of 39 |
+
+Five steps with three rendered Module 2 pairs, each put together by hand,
+calibrated on a chessboard and moved since: from 5.1, 3.6 and 1.3 px to
+between 0.01 and 0.05 without stopping, 0.03 and 0.06 standing still.
+
+`CALIBRATION_FLOOR_PX` = 0.15 is what every error above is quoted with. The
+solver's own sigma is the noise's alone and is a quarter to a half of the
+error left, so it is reported but never promised.
+
+## What went wrong on the way, and what caught it
+
+Each of these passed something before it failed something better:
+
+- **A solver told its lenses are perfect was sure of a yaw that was wrong**, by
+  nine of its own sigmas. The lens is in the solution now, with priors.
+- **OpenCV's bicubic moves a picture by up to 0.04 px**, the same way for a
+  whole wall. At 100 m that is 30 cm nobody would have seen. Lanczos reads
+  everything now.
+- **The black wedges a straightened picture has matched each other**,
+  beautifully, at a range that means nothing.
+- **Walking without stopping left 0.4 to 1.8 px**, because a rolling shutter
+  takes each line from another place. The turn and the travel within a
+  picture are six more unknowns a frame, and it now does as well as standing
+  still.
+- **Clouds outvoted the street.** They drift together and are most of the
+  corners in many a view. A point now votes by how well its range is known.
+- **A truck that filled the picture was the ground**, and slow traffic far off
+  passed every test between two pictures. The vote is taken twice, the second
+  time without the shift every range shares, and then each point is judged
+  over its whole track.
+- **A lens nobody had calibrated came out "good to 0.12 px"** and was 0.6 out.
+  The tool now refuses a camera that is further from its bench calibration
+  than drifting can take it.
+- **Six short 3 mm rods were missing from the parts list**: the weight of the
+  rods against their volume caught it.
+
+## What this does not do
+
+- **The error of the ground.** A level surface seen from hand height leans so
+  much that a match on it is good to 0.17 px and not 0.04 (0.08 with the true
+  lean): the slope comes from the half-size map. Solving it inside the window
+  is the next thing to do to the matcher.
+- **A near thing that swings**, a traffic light on its cable, can set the scale
+  if it is most of what is near. It is the worst drive in the table, at dusk
+  with the road all but black; without the lights it is right to 0.1 px.
+- **With a rolling shutter the error left is about twice what the solver
+  says.** Two pairs a thirtieth of a second apart at each stop would measure the
+  swing instead of guessing it.
+- **Dark, fog, bare walls, still water**: it is a camera.
+- **Speed.** A walk takes about a minute to solve on one laptop core. Live
+  depth on a Pi is not written.
+
+## What to measure first
+
+One stiff bar of any kind, two of the same camera, an afternoon. Both runs of
+Camera Module 2 are in the shops at once until about January 2027, with
+different sensors (IMX219 and IMX355, Raspberry Pi's PCN 62): **a pair must be
+two of the same**, and `stereo.field capture` refuses a mixed one.
+
+1. `bench`, then `walk`, then `measure` something 50 to 100 m away whose
+   distance is on a map. It either lands within the error it states or it
+   does not.
+2. `sharp` on any detailed view: is the camera good to 1 m or to 2 m at 100 m?
+3. `drift` for an hour from cold: how far the pair moves per degree. `drift.py`'s
+   prior is a guess until then.
+
+## The files
+
+- `parts.py`: prices, weights, optics, and what is on sale. Facts, dated.
+- `budget.py`: every term of the error, in the units it happens in.
+- `design.py`, `chosen.py`: how a camera is chosen, and the one that was.
+- `rig.py`: two lenses, where they are, and 21 numbers for what has moved.
+- `match.py`: the same point in both pictures.
+- `tracks.py`: the same point from one pair to the next.
+- `bundle.py`: from tracks to the 21 numbers.
+- `drift.py`: what can have moved, as a prior.
+- `field/`: capture, bench, walk, known, measure, sharp, drift.
+- `scene.py`: the renderer all of it is tried on.
+- `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
+
+`scripts/stereo/road_evidence.py` fetches its footage. **It is licensed for
+non-commercial use (CC BY-NC-SA 4.0)**: evidence for deciding what to build.
+Neither it nor pictures made from it belong in a product, an advertisement or
+this repository.

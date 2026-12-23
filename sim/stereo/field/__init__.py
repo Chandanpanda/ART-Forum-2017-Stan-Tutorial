@@ -1,0 +1,20 @@
+"""The camera in the field: what is run on the Raspberry Pi, or on any
+computer the pictures are copied to.
+
+    python3 -m stereo.field capture  DIR --count 5          two cameras -> a folder of pairs
+    python3 -m stereo.field bench    DIR --board 9x6 --square 25     a printed board -> rig.json
+    python3 -m stereo.field walk     DIR --rig rig.json     pairs from several places -> rig.json, recalibrated
+    python3 -m stereo.field known    DIR --rig rig.json --at 1700 1210 --range 412     one known distance does it too
+    python3 -m stereo.field measure  DIR --rig rig.json     ranges, with their error, and a picture of them
+    python3 -m stereo.field sharp    DIR --rig rig.json     how many of the lens's pixels are worth having
+    python3 -m stereo.field drift    DIR                    a still scene for an hour: what the warmth moves
+
+Every one that reads pictures takes --shrink 2, for a lens that `sharp` finds
+too soft for its sensor: the errors quoted are those of a picture sharp to
+the pixel.  Run from sim/.  Everything but `capture` works on a FOLDER OF PAIRS
+(pairs.py), so it runs on the rendered ones in scripts/stereo/check_field.py
+and on pairs taken by any other program alike.  `capture` itself has not been
+run on a real Pi yet.
+
+Needs numpy and OpenCV (python3-opencv), and python3-picamera2 to capture.
+"""

@@ -48,6 +48,45 @@ that can be built and that survive handling; `chosen.py` is the record and
 - **Handling sets the thickness.** With 1.5 mm chords it would see as well and
   break at 0.6 kg.
 
+## The first bar, glued at a table
+
+![The first bar in its four stands: three long rods, a zigzag on each side, a camera at each end and the Pi in the middle](firstbar.png)
+
+The bar above has mitred rods and laser-cut collars, which is how the cell in
+`sim/truss` would make it. `firstbar.py` is the same triangle as one person
+makes it from rods already in the cupboard: every thin rod lies *across* the
+two thick ones, tied and glued, so one cut two millimetres long sticks out two
+millimetres and that is all. Four printed stands hold the long rods meanwhile.
+
+| | the bar above | the first one |
+|---|---|---|
+| rods | 2 mm and 1.5 mm | 3 mm and 1.5 mm: 45 pieces, out of 4 and 5 one-metre rods |
+| joints | cut to an angle, wound by a machine | laid across, tied by hand, 49 of them |
+| between the lenses | 0.95 m | 0.92 m |
+| weight, without a computer | 64 g | 77 g |
+| parts, robu.in | ₹6,259 | ₹6,189 |
+| 1 σ at 100 m, lens soft / sharp | 1.9 m / 1.05 m | 2.0 m / 1.1 m |
+| push on one camera: along, fore and aft, up and down | 35, 2.0, 2.3 kg | 24, 4.2, 2.3 kg |
+
+```
+python3 sim/scripts/stereo/check_firstbar.py -v          # half a minute: does it fit, hold still and hold
+python3 sim/scripts/stereo/firstbar_cad.py FOLDER        # the bar and its printed parts as a 3D design
+```
+
+`check_firstbar` tries it with the rods laid two millimetres wrong and with glue
+and plastic three to ten times off as well. What came out that no ruler says:
+
+- **The rods behind a camera are the thick ones.** The plate between them is
+  plastic, and plastic grows two hundred times as much as carbon when a camera
+  warms it. It pushes the rods apart from in front, twists them, and the camera
+  turns: up to 0.7 px on thin rods, less than 0.13 px on thick ones, whatever the glue.
+- **The Pi may be glued to the bar at one place, never two.** Its own warmth
+  then bends the bar by 0.08 px, not 0.016. So it sits on two brackets, one tied
+  tight and one that slides.
+- **Twelve bays.** Ten would be less to glue and hold 1.7 kg.
+- **A fingertip breaks a thin rod** at 1.4 kg, pressed at its middle. Carry the
+  bar by its thick ones.
+
 ## What else there is
 
 From the first page of each of robu.in's two lists on 2026-12-23 (`parts.py`
@@ -336,6 +375,8 @@ motor on its lens that could move it.
 - `parts.py`: prices, weights, optics, and what is on sale. Facts, dated.
 - `budget.py`: every term of the error, in the units it happens in.
 - `design.py`, `chosen.py`: how a camera is chosen, and the one that was.
+- `firstbar.py`, `printed.py`: the first bar, joint by joint, and the plates,
+  brackets and stands printed for it.
 - `rig.py`: two lenses, where they are, and 21 numbers for what has moved.
 - `match.py`: the same point in both pictures.
 - `quick.py`: the same, fast enough to look through, and what is under a finger.
@@ -346,6 +387,7 @@ motor on its lens that could move it.
   capture, bench, walk, known, measure, sharp and drift by themselves.
 - `scene.py`: the renderer all of it is tried on.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
+- `firstbar.png`: the first bar's 3D design, as `scripts/stereo/firstbar_cad.py` writes it.
 
 `scripts/stereo/pretend/` has two cameras that are not there, for libcamera to be
 built with, and `rehearse.py`, which takes `field/` through all that can go wrong with

@@ -24,7 +24,7 @@ SUITES = [
     ("check_bundle", "the solver, on points whose every pixel is known"),
     ("check_field", "what is run in the field, on a folder of rendered pictures"),
     ("check_bench", "the chessboard, the two lenses out of its corners, and the guide that asks for it"),
-    ("check_live", "ranges as you point it: the quick matcher, the page and its server"),
+    ("check_live", "ranges as you point it: the quick matcher, the page and its server, and a program that asks"),
     ("check_calibration", "calibrating by walking, on rendered pictures"),
 ]
 

@@ -15,6 +15,9 @@ python3 sim/scripts/stereo/sweep_camera.py      # what to build, half a minute
 cd sim && python3 -m stereo.field --help        # what is run on the Raspberry Pi
 ```
 
+What it is like to use can be tried now, on any computer and a phone, with no camera:
+[Before there is a camera](#live-as-you-point-it).
+
 NOTHING HERE HAS BEEN MEASURED ON OUR OWN HARDWARE YET. The matching and
 the calibration were measured on other people's cameras (Argoverse 2's stereo
 pair, judged by its lidar), the bar is a frame model, and the rest is
@@ -256,9 +259,25 @@ both are known to that.
 
 ```
 sudo apt install python3-picamera2 python3-opencv       # on the Pi, once
-cd sim && python3 -m stereo.field live                  # on the Pi
-cd sim && python3 -m stereo.field live --from FOLDER    # pairs taken before, on any computer
+cd sim && python3 -m stereo.field live
 ```
+
+**Before there is a camera**, on any computer that has Python:
+
+```
+pip install opencv-python
+cd sim && python3 -m stereo.field example walk0
+python3 -m stereo.field live --from walk0 --rig walk0/rig.json
+```
+
+![The page on a phone, before and after walking](example.jpg)
+
+`example` takes half a minute to draw a walk nobody took: a field of painted boards, a
+wall straight ahead that is 100 m away, and a camera that has moved since it was
+calibrated. On the page the wall is some 83 m away, give or take 13. "Recalibrate by walking"
+works it out from the six pairs in some ten seconds, and from then on the wall is where
+it is: 95.5 to 100 m away as the camera goes to and fro, give or take 1.5. `live --from`
+plays any pairs taken before in the same way.
 
 It prints an address to open on a phone. The page has the picture with ranges on
 it, the range of whatever is under the cross with the error it states, and up to
@@ -333,6 +352,69 @@ the picture, where nothing else can. A turn sideways is the one that spoils the
 range and cannot be seen, so it is taken to be as large as the other two
 together, and every error stated grows by that. Of the movements `drift.py`
 expects, that is one sigma: 67 in 100 are inside it.
+
+## From a program of your own
+
+The camera answers programs as it answers the phone. For Python there is one file to
+copy, which needs nothing installed, and which the camera hands out itself:
+
+```
+curl -O http://raspberrypi.local:8000/stereo_camera.py
+python3 stereo_camera.py raspberrypi.local              # how far what is in the middle is, again and again
+```
+
+```python
+from stereo_camera import Camera
+
+camera = Camera("raspberrypi.local")
+for look in camera:                                     # the latest each time
+    if look.points:
+        near = min(look.points, key=lambda p: p.range)
+        print("the nearest is %.1f m away, give or take %.1f" % (near.range, near.error))
+```
+
+And for a program that finds things in pictures, how far away is what it found:
+
+```python
+look = camera.look()
+with open("now.jpg", "wb") as f:
+    f.write(look.picture())
+thing = look.at(812, 640)                               # what is at that pixel of that picture
+```
+
+A point has its pixel (`u`, `v`), where it is in metres from the left lens (`x` to the
+right, `y` down, `z` forward), its `range` and the `error` of that, one sigma, and what
+it is `beyond`, which is all there is for something too far off. `look.age` is how long
+ago the pictures were taken: 0.2 to 0.35 s on the computer this was written on, and not
+known yet on a Pi. A look whose picture was asked for is kept, so a program may take
+its time over it. With `live --from walk0` all this can be written before there is a
+camera.
+
+In any other language it is four questions:
+
+| | |
+|---|---|
+| `GET /ranges?after=ID` | JSON: the latest look, or the first after that one: `id`, `age`, `points`, the picture's `size` and focal length `f` in pixels, whether the cameras have `moved` since they were calibrated, and how the `walk` goes |
+| `GET /range?id=ID&u=812&v=640` | JSON: `point`, what is at that pixel, `null` where there is nothing to measure by. Without `u` and `v` the middle, without `id` the latest look |
+| `GET /picture.jpg?id=ID` | the left picture, grey, straight as the points have it |
+| `POST /walk` | the button: six pairs in the next four seconds, a good step apart |
+
+What is wrong comes as status 503, or 404 for a look that is gone, with `trouble`
+saying what in words.
+
+**On a robot with ROS 2**, on whichever of its computers has ROS, with nothing changed
+on the camera:
+
+```
+curl -O http://raspberrypi.local:8000/stereo_camera.py -O http://raspberrypi.local:8000/stereo_camera_ros.py
+python3 stereo_camera_ros.py --ros-args -p host:=raspberrypi.local
+```
+
+It sends `points` (PointCloud2: x, y, z and the error), `image_rect/compressed` and
+`camera_info`, all with the time the pictures were taken. When the service `walk` is
+called and the robot then moves on by six good steps, it calibrates itself. It has been
+tried in ROS 2 Jazzy: what arrives is what the camera measured, and ROS's own decoder
+takes the pictures.
 
 ## What went wrong on the way, and what caught it
 
@@ -409,6 +491,9 @@ Each of these passed something before it failed something better:
   says.** Two pairs a thirtieth of a second apart at each stop would measure the
   swing instead of guessing it.
 - **Dark, fog, bare walls, still water**: it is a camera.
+- **A depth for every pixel.** A look has some two hundred points, where there was
+  something to match, and any other place that is asked about. That is for measuring.
+  It is not for keeping a machine from running into people.
 - **Long level edges**, a roof line, a sill, a cable, look the same all along
   their row. Most are left alone, but on the road they are what is left of the
   answers that are wrong.
@@ -450,9 +535,12 @@ motor on its lens that could move it.
 - `bundle.py`: from tracks to the 21 numbers.
 - `drift.py`: what can have moved, as a prior.
 - `field/`: live with its page, the board and the guide that gets it shown, and
-  capture, bench, walk, known, measure, sharp and drift by themselves.
+  capture, bench, walk, known, measure, sharp and drift by themselves; `example.py`,
+  the walk nobody took; and `stereo_camera.py` and `stereo_camera_ros.py`, which are
+  for other computers to copy.
 - `scene.py`: the renderer all of it is tried on.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
+- `example.jpg`: the page, by `scripts/stereo/draw_example.js`.
 - `firstbar.png`: the first bar's 3D design, as `scripts/stereo/firstbar_cad.py`
   writes it. The words of its build guide are in `firstbar_guide.py` there.
   `tubebar.png`, `tubebar_cad.py` and `tubebar_guide.py` are the same for the other bar.

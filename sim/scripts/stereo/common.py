@@ -12,9 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import cv2
 import numpy as np
 
-from batline.rig.lens import Lens, rodrigues
+from batline.rig.lens import rodrigues
 from stereo import drift, match, rig as rigs, scene, tracks
 from stereo.field import bench, board, guide
+from stereo.field.example import BASELINE, F, H, W, camera, step
 
 cv2.setNumThreads(1)
 WORKERS = max(1, min(4, os.cpu_count() or 1))
@@ -44,32 +45,7 @@ def parallel(fn, jobs):
         return p.map(fn, jobs, chunksize=1)
 
 
-# ================================================================ THE CAMERA
-# Camera Module 2 read out in twos, the size its lens is counted on to
-# resolve, with a small lens's sort of barrel distortion.
-W, H, F = 1640, 1232, 1357.0
-DISTORTION = dict(k1=0.16, k2=-0.36, k3=0.15)
-BASELINE = 0.95
-
-
-def lens(rng, blur=0.0):
-    """One module as it comes: no two alike."""
-    fx = F * (1 + rng.normal(0, 0.01))
-    return Lens(W, H, fx, fx * (1 + rng.normal(0, bench.PIXELS)), W / 2 + rng.normal(0, 12), H / 2 + rng.normal(0, 12),
-                DISTORTION["k1"] + rng.normal(0, 0.01), DISTORTION["k2"] + rng.normal(0, 0.02), DISTORTION["k3"],
-                rng.normal(0, 4e-4), rng.normal(0, 4e-4))
-
-
-def camera(seed, how=drift.Drift(), crooked=0.008):
-    """(as it stands, as the bench left it): two modules glued on by hand,
-    then one draw of every movement drift.py allows.  crooked: rad, 1 sigma of
-    how one faces against the other, each way."""
-    rng = np.random.default_rng(seed)
-    bench = rigs.StereoRig(lens(rng), lens(rng), rodrigues(rng.normal(0, crooked, 3)),
-                           np.array([BASELINE, rng.normal(0, 0.002), rng.normal(0, 0.002)]))
-    return drift.drifted(bench, how, rng), bench
-
-
+# ================================================================ THE BOARD
 BOARD = board.BOARD
 SQUARE = board.drawing("A3")[1] / 1e3      # m: the chessboard as `python3 -m stereo.field board` prints it
 
@@ -220,13 +196,6 @@ def benched(seed, corner_px=0.05):
     then moved."""
     truth, built = camera(seed)
     return truth, held_up(built, np.random.default_rng(5000 + seed), corners(), corner_px)[0].rig(np.linalg.norm(built.bench_b))
-
-
-def step(k, stride=0.9, sway=(0.6, 2.0, 1.0)):
-    """Where a person holding the camera is after k steps: forward, a little
-    across, a hand's height up and down, turned by a few degrees."""
-    a = np.radians(np.array(sway) * [np.sin(1.9 * k), np.sin(1.3 * k + 0.4), np.sin(2.3 * k)]) if k else np.zeros(3)
-    return scene.Motion(rodrigues(a), np.array([0.1 * k * stride, 0.03 * np.sin(2.0 * k), k * stride]))
 
 
 _PLACES = {}

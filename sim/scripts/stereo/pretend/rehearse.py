@@ -232,7 +232,8 @@ def again(tell):
 def afternoon(tell):
     """Everything, through the page: the board, held up by someone, then
     walking; the camera on connector 0 is the right one."""
-    from check_live import BOW, SEED, camera, corners, held_up, parallel, place, rigs, sheet_shot, shot, step
+    from check_live import BOW, SEED, camera, corners, held_up, parallel, place, rigs, scene, sheet_shot, shot, step
+    from stereo.field.stereo_camera import Camera, Trouble
     look = os.environ.get("LOOK", "-")
     truth, built = camera(SEED)
     place(SEED)
@@ -311,12 +312,27 @@ def afternoon(tell):
         ask("walk", go=1)
         s, took = until(lambda s: s["walk"]["state"] in ("good", "refused"), 100)
         yield "then five steps, and it is right", s["walk"]["state"] == "good" and abs(out()) < 0.15, "%s after %.0f s; %.3f px out at 100 m" % (s["walk"], took, out())
+        program, ages, off = Camera("127.0.0.1"), [], []
+        for _ in range(8):
+            look = program.look()
+            ages.append(look.age)
+            for it in filter(None, (look.at(u, SIZE[1] / 2 + 60) for u in (400, 800, 1200))):
+                there = scene.true_range(place(SEED), truth, truth, np.array([it.u]), np.array([it.v]), step(0))[0]
+                off.append((it.z - there) / (it.error * it.z / it.range))
+        yield "a program of someone's gets the same ranges, right within their errors, less than a second after the pictures were taken", (
+            len(off) > 12 and 0 < min(ages) and max(ages) < 1.0 and np.median(np.abs(off)) < 1.5), "%s s old; %s sigma off" % (np.round(ages, 2), np.round(off, 1))
         tell("stuck1")
         s, took = until(lambda s: s["trouble"], 10)
+        try:
+            program.look()
+            said = ""
+        except Trouble as e:
+            said = str(e)
         tell.no_more("stuck1")
         t, back = until(lambda s: not s["trouble"] and s.get("middle"), 10)
         yield "a cable pulled and put back while it is looked at: the phone says which, and has ranges again", "connector 1" in s["trouble"] and back < 8, (
             "%s, after %.1f s; ranges %.1f s after it was back" % (s["trouble"], took, back))
+        yield "and so is the program told", "connector 1" in said, said
     finally:
         done.set()
         p.terminate()

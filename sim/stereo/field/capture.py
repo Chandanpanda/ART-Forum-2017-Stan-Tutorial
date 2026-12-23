@@ -187,7 +187,8 @@ class Cameras:
         for r in got:
             ims.append(r.make_array("main")[:H, :W].copy())       # the Y plane comes first
             r.release()
-        return ims[0], ims[1], dict(t=time.time(), sensor=self.sensor, cameras=self.numbers, readout_us=self.readout_us,
+        ago = (time.monotonic_ns() - meta[0]["SensorTimestamp"]) * 1e-9            # it has been on its way for a while
+        return ims[0], ims[1], dict(t=time.time() - ago, sensor=self.sensor, cameras=self.numbers, readout_us=self.readout_us,
                                     exposure_us=taken["ExposureTime"], gain=taken["AnalogueGain"], temp_L=meta[0].get("SensorTemperature"),
                                     temp_R=meta[1].get("SensorTemperature"), temp_cpu=_cpu_temperature(),
                                     apart_us=late * 1e6)

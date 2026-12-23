@@ -4,6 +4,7 @@ computer the pictures are copied to.
     python3 -m stereo.field live                            ranges as you point it, on a web page for the phone in your hand.
                                                             The first time it leads through the calibration
     python3 -m stereo.field board    board.pdf              the chessboard that takes, to print
+    python3 -m stereo.field example  DIR                    a walk nobody took, to try `live --from DIR` on before there is a camera
 
 and what that is made of, one at a time:
 
@@ -14,6 +15,9 @@ and what that is made of, one at a time:
     python3 -m stereo.field measure  DIR --rig rig.json     ranges, with their error, and a picture of them
     python3 -m stereo.field sharp    DIR --rig rig.json     how many of the lens's pixels are worth having
     python3 -m stereo.field drift    DIR                    a still scene for an hour: what the warmth moves
+
+A program of your own asks `live` by way of stereo_camera.py, which is there to
+be copied, and a robot by way of stereo_camera_ros.py.
 
 Every one that reads pictures takes --shrink 2, for a lens that `sharp` finds
 too soft for its sensor: the errors quoted are those of a picture sharp to

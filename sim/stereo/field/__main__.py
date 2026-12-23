@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from .. import rig as rigs
-from . import bench, board, pairs, tasks
+from . import bench, board, example, pairs, tasks
 
 
 def write_rig(rig, path):
@@ -86,6 +86,9 @@ def main(argv=None):
     p.add_argument("--left", type=int, help="the left camera's number, if not the one the calibration has")
     p.add_argument("--right", type=int)
     p.add_argument("--out", help="where the calibration goes that walking with it gives; over --rig if not said")
+    p = sub.add_parser("example", help="a walk nobody took, to try all this on before there is a camera", description="Draw six pairs of a place that "
+                       "is not there, and write them with a calibration from before the camera had moved.")
+    p.add_argument("folder")
     p = sub.add_parser("board", help="the chessboard, to print", description="Write the chessboard to calibrate with as a PDF, to be printed at 100%%.")
     p.add_argument("file")
     p.add_argument("--paper", default="A3", help="A2 is better still, if it can be printed")
@@ -117,6 +120,11 @@ def main(argv=None):
         with open(a.file, "wb") as f:
             f.write(page)
         print("written to %s: squares of %d mm on %s.  Print it at 100%%, and measure what comes out" % (a.file, board.drawing(a.paper)[1], a.paper.upper()))
+        return 0
+    if a.do == "example":
+        wall = example.write(a.folder)
+        print("written to %s.  The wall in the middle is %.0f m away in the first and %.0f in the last.  To look at it:\n"
+              "  python3 -m stereo.field live --from %s --rig %s" % (a.folder, wall[0], wall[-1], a.folder, os.path.join(a.folder, "rig.json")))
         return 0
     if a.do == "capture":
         from . import capture

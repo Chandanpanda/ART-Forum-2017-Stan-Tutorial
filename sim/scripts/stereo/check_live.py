@@ -34,6 +34,15 @@ and live.py's page against a browser.
       picture
   14  the same page in that browser, from the board to the ranges, with one
       camera upside down at first and the rule misread twice
+  15  a program of the buyer's, by way of stereo_camera.py as the camera hands
+      it out: the points of a look and what is at a pixel of its picture, how
+      old they are, however long it thinks about them; never what was seen
+      before a rest; and what is wrong, in words
+  16  a robot of theirs: stereo_camera_ros.py sends on the same points, when
+      they were taken and in a camera's axes, where there is ROS 2.  ROS_PYTHON
+      is how to start a Python that has it, if python3 has not
+  17  `example`, for someone with no camera: the wall it says is 100 m off is
+      read 10 m wrong, with errors as large, and right once walked with
 
 --look DIR keeps that browser's screenshots.
 """
@@ -41,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -51,10 +61,10 @@ import urllib.error
 import urllib.request
 from dataclasses import replace
 
-from common import (BASELINE, BOARD, H, Report, SQUARE, W, camera, corners, cv2, drift, held_up, lens_error, match, np, parallel, place, scene,
+from common import (BASELINE, BOARD, H, READOUT_S, Report, SQUARE, W, camera, corners, cv2, drift, held_up, lens_error, match, np, parallel, place, scene,
                     sheet_shot, shot, spread, step, tracks)
 from stereo import quick, rig as rigs
-from stereo.field import bench, live, pairs, tasks
+from stereo.field import bench, live, pairs, stereo_camera, tasks
 
 check = Report("check_live")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -376,6 +386,163 @@ def the_server(ps, at, truth):
         live.IDLE_S = keep
 
 
+def a_program(ps, at):
+    """15: another computer's side of it."""
+    trouble = lambda f, *a, **kw: said(f, *a, by=stereo_camera.Trouble, **kw)
+    a = Asking(at("truth.json"), ps, 0.1)
+    port = a.web.server_address[1]
+    camera = stereo_camera.Camera("127.0.0.1", port)
+    try:
+        look = camera.look()
+        shown = next(k for k in a.live.kept if k.id == look.id)
+        q, m = shown.quick, shown.look.m
+        p = np.array(look.points)
+        u, v, beyond, x, y, z, r, e = p.T
+        check("program: gets every point of a look, where it is in the picture and in metres from the left lens: right, down and forward (15)",
+              len(p) == len(m.u) > 100 and np.allclose(r, shown.look.range_m, atol=1e-3) and np.allclose(e, shown.look.sigma_m, atol=1e-3)
+              and np.allclose(np.sqrt(x ** 2 + y ** 2 + z ** 2), r, rtol=1e-3) and look.size == (W, H)
+              and np.allclose(look.f * x / z + W / 2, m.u, atol=0.6) and np.allclose(look.f * y / z + H / 2, m.v, atol=0.6), "%d points" % len(p))
+        im = cv2.imdecode(np.frombuffer(look.picture(), np.uint8), cv2.IMREAD_UNCHANGED)
+        mine = q.cut(shown.look, W / 2, H / 2, W, W)[0]
+        check("program: and its picture, all of it, straight as the points have it (15)", im.shape == (H, W) and np.abs(im.astype(float) - mine).mean() < 2.0,
+              "%s, %.1f grey levels off" % (im.shape, np.abs(im.astype(float) - mine).mean()))
+        # it thinks about that picture until the camera has forgotten the looks round it
+        other = camera.look()
+        while a.live.kept[0].id <= other.id:
+            last = camera.look()
+        i = int(np.argmin(np.abs(shown.look.range_m - 40.0)))
+        got, want = look.at(m.u[i], m.v[i]), q.read(shown.look, m.u[i], m.v[i])
+        check("program: a pixel of it is read in that look, eight looks on; of one whose picture it never had it is told that that is gone (15)",
+              abs(got.range - want.range_m) < 1e-3 and abs(got.error - want.sigma_m) < 1e-3 and "not kept" in trouble(other.at, 800, 600)
+              and last.id > other.id > look.id, "%s, want %s; %s" % (got, want, trouble(other.at, 800, 600)))
+        hill = next((h for h in (look.at(x, y) for y in np.arange(H / 2 - 40, H / 2, 6.0) for x in np.arange(100.0, W - 100, 40.0)) if h and h.range == np.inf), None)
+        check("program: the sky is None, and hills have no range but something they are beyond (15)", look.at(W / 2, 12.0) is None and hill and hill.beyond > 300, str(hill))
+        check("program: every point is beyond what lies two of its errors nearer (15)", np.allclose(beyond, r / (1 + 2 * e / r), atol=2e-3) and got.beyond < got.range - got.error,
+              str(got))
+
+        # how old
+        was, a.live.source.pair = a.live.source.pair, lambda: (lambda L, R, meta: (L, R, dict(meta, t=meta["t"] - 7.0)))(*was())
+        t0, w0 = time.monotonic(), time.time()
+        while (look := camera.look()).age < 7 and time.monotonic() - t0 < 20:
+            pass
+        time.sleep(0.3)
+        check("program: is told when the pictures were taken, not when they were looked at, by its own clock and by the camera's (15)",
+              7.3 < look.age < 9 and abs(w0 - 7 - look.time) < 3, "%.2f s old; %.2f s before it was asked" % (look.age, w0 - look.time))
+        a.live.source.pair = was
+
+        # switched off and on, it counts from one again
+        camera.last = 5000
+        t0 = time.monotonic()
+        look, s = camera.look(), a.get(after=5000)
+        check("program: goes on when the camera has been switched off and on, and so does the page (15)", look.id < 5000 and "jpg" in s and time.monotonic() - t0 < 3,
+              "after %.1f s" % (time.monotonic() - t0))
+
+        # what goes wrong
+        a.live.source.pair = lambda: (_ for _ in ()).throw(RuntimeError("the two cameras are 3.0 ms apart and stay there"))
+        t0, why = time.monotonic(), ""
+        while not why and time.monotonic() - t0 < 20:
+            why = trouble(next, camera)
+        a.live.source.pair = was
+        while (again := trouble(next, camera)) and time.monotonic() - t0 < 20:
+            time.sleep(0.1)
+        whys = [why, trouble(camera.ask, "range", u="here"), trouble(camera.ask, "ranges", near=3), trouble(camera.ask, "etc/passwd"),
+                trouble(stereo_camera.Camera("127.0.0.1", 9).look)]
+        check("program: what is wrong is said in words, and got over (15)", not again and [w in y for w, y in zip(
+            ("3.0 ms", "u=here", "near=3", "is not the camera", "nothing answers at http://127.0.0.1:9/"), whys)] == [True] * 5, str(whys))
+
+        # the file as the camera hands it out, run on a computer that has nothing else
+        os.makedirs(at("elsewhere"))
+        with open(at("elsewhere/stereo_camera.py"), "wb") as f:
+            f.write(camera.ask("stereo_camera.py"))
+        p = subprocess.Popen([sys.executable, "-I", "-S", "-u", at("elsewhere/stereo_camera.py"), "127.0.0.1", str(port)], stdout=subprocess.PIPE, text=True)
+        lines = [p.stdout.readline() for _ in range(3)]
+        p.terminate()
+        p.wait()
+        check("program: the file it copies runs with nothing but Python, and says what is in the middle (15)",
+              all(re.search(r"^ *\d+ things measured, \d\.\d s ago\.  In the middle: [\d.]+ m, give or take", l) for l in lines), str(lines))
+    finally:
+        a.close()
+
+    # nobody asked for a while: what it saw then is not what it sees
+    keep, live.IDLE_S = live.IDLE_S, 0.4
+    a = Asking(at("truth.json"), ps)
+    camera = stereo_camera.Camera("127.0.0.1", a.web.server_address[1])
+    try:
+        first = camera.look()
+        time.sleep(1.5)
+        seen = a.live.kept[-1].id
+        look = stereo_camera.Camera("127.0.0.1", a.web.server_address[1]).look()
+        check("program: after a rest it waits for a new look (15)", look.id > seen >= first.id and look.age < 1.0, "%d, then %d, %.1f s old" % (seen, look.id, look.age))
+    finally:
+        a.close()
+        live.IDLE_S = keep
+    a = Asking(at("no/rig.json"), ps)
+    try:
+        why = trouble(stereo_camera.Camera("127.0.0.1", a.web.server_address[1]).look)
+        check("program: with no calibration it is sent to the page (15)", "not calibrated yet" in why, why)
+    finally:
+        a.close()
+
+
+def a_robot(ps, at):
+    """16"""
+    ros = os.environ.get("ROS_PYTHON", "python3").split()
+    if subprocess.run(ros + ["-c", "import rclpy"], capture_output=True).returncode:
+        print("  --   robot: the ROS 2 node (16): not tried, there is no ROS 2 here")
+        return
+    alone = dict(os.environ, ROS_DOMAIN_ID=str(1 + os.getpid() % 100), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST")      # no real robot is to hear it
+    keep, live.IDLE_S = live.IDLE_S, 0.4
+    os.makedirs(at("robot"))
+    a = Asking(at("built.json"), ps, 0.3, out=at("robot/rig.json"))                       # not walked with yet, and moved since
+    for name in live.CLIENTS:
+        with urllib.request.urlopen(a.url + name) as r, open(at("robot/" + name), "wb") as f:
+            f.write(r.read())
+    looks, see = {}, a.live.see
+    def noted(*b):
+        see(*b)
+        k = a.live.kept[-1]
+        looks[k.id] = k, time.time() - (time.monotonic() - k.taken)
+    a.live.see = noted
+    node = subprocess.Popen(ros + ["-u", at("robot/stereo_camera_ros.py"), "--ros-args", "-p", "host:=127.0.0.1", "-p", "port:=%d" % a.web.server_address[1]],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, env=alone)
+    try:
+        time.sleep(3.0)
+        idle = len(looks)
+        p = subprocess.run(ros + [os.path.join(HERE, "ros_listener.py"), "20"], capture_output=True, text=True, timeout=60, env=alone)
+        heard = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else dict(points=[], pictures=[], info=[])
+        t = a.until(lambda t: t["walk"]["state"] != "none", 10.0)
+        time.sleep(1.0)
+    finally:
+        os.killpg(node.pid, signal.SIGINT)
+        try:
+            log = node.communicate(timeout=10)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(node.pid, signal.SIGKILL)
+            log = "it does not stop"
+        a.close()
+        live.IDLE_S = keep
+    off = []
+    for stamp, frame, them in heard["points"]:
+        k, taken = min(looks.values(), key=lambda q: abs(q[1] - stamp))
+        m, them = k.look.m, np.array(them)
+        z = k.quick.rig.range(m.d)
+        want = np.stack([*(q * z for q in k.quick.rig.norm(m.u, m.v)), z, k.look.sigma_m], 1)
+        off.append((abs(stamp - taken), np.abs(them - want).max() if len(them) == len(want) else np.inf, frame))
+    check("robot: hears every point of a look, right, down and forward, with its error (16)", len(off) >= 3 and max(o[1] for o in off) < 2e-2
+          and {o[2] for o in off} == {"stereo_camera_optical"}, "%s; %s" % (off[:3], (p.stderr + log)[-400:]))
+    check("robot: with the time the pictures were taken, to what a picture takes itself (16)", off and max(o[0] for o in off) < READOUT_S, str([o[0] for o in off]))
+    ims = [cv2.imdecode(np.frombuffer(bytes.fromhex(jpg), np.uint8), cv2.IMREAD_UNCHANGED) for *_, jpg in heard["pictures"]]
+    info = heard["info"][:1] and heard["info"][0]
+    times = [{h[0] for h in heard[k]} for k in ("points", "pictures", "info")]
+    check("robot: and the picture, and how the points lie on it, of the same looks (16)", len(ims) >= 3 and all(im.shape == (H, W) for im in ims) and info
+          and info[2:4] == [W, H] and abs(info[4][0] - rigs.read(at("built.json")).f) < 1e-6 and info[4][2::3][:2] == [W / 2 - 0.5, H / 2 - 0.5] and len(set.intersection(*times)) >= 3,
+          "%s; %d looks have all three" % (info and info[4], len(set.intersection(*times))))
+    check("robot: can have it calibrate itself, and is told that it should (16)", heard.get("walk", [False])[0] is True and t["walk"]["state"] != "none"
+          and "the errors are" in log, "%s; %s; %s" % (heard.get("walk"), t["walk"], log[-300:]))
+    check("robot: and the camera rests while nobody listens, and the node stops when it is told to (16)", idle < 5 and "does not stop" not in log and "Traceback" not in log,
+          "%d looks in the three seconds before anyone did, which is time for ten; %s" % (idle, log[-300:]))
+
+
 def the_walk(ps, at, truth):
     """10: the button, with a camera that has moved since the bench."""
     want = 1 / true_disparity(SEED, 0, truth, truth, W / 2, H / 2)[0]
@@ -395,18 +562,48 @@ def the_walk(ps, at, truth):
         e = [rigs.misread(truth, r, np.array([[0.0, 0.0, 100.0]]))[0][0] for r in (rigs.read(at("built.json")), rig)]
         check("walk: and what it then believes is right (10)", t["walk"]["state"] == "good" and abs(e[1]) < tasks.CALIBRATION_FLOOR_PX,
               "%s; error at 100 m %.2f px before, %.3f after; %s then %s in the middle, 1/d %.3f" % (t["walk"], e[0], e[1], first, t["middle"], want))
-        n = len(os.listdir(os.path.join(os.path.dirname(at("walked.json")), "walks")))
-        check("walk: the pictures it was worked out from are kept beside it (10)", n == 1, "%d walks" % n)
+        kept = a.live.walk_to
+        check("walk: the pictures it was worked out from are kept beside it (10)", len(pairs.load(kept)) == a.live.steps
+              and os.path.dirname(kept) == os.path.join(os.path.dirname(at("walked.json")), "walks"), kept)
     finally:
         a.close()
     # the same button, and nobody walks
     before = open(at("built.json")).read()
     a = Asking(at("built.json"), ps[:1] * 5, 0.2)
     try:
-        a.post("walk")
+        stereo_camera.Camera("127.0.0.1", a.web.server_address[1]).walk()
         t = a.until(lambda t: t["walk"]["state"] in ("good", "refused"))
         check("must fail: standing still, and the old calibration is kept (10)", t["walk"]["state"] == "refused" and open(at("built.json")).read() == before
               and t["moved"], str(t["walk"]))
+    finally:
+        a.close()
+
+
+def drawing(at):
+    """17, begun beside the others: it takes half a minute."""
+    return subprocess.Popen([sys.executable, "-m", "stereo.field", "example", at("example")], cwd=os.path.join(HERE, "..", ".."), stdout=subprocess.PIPE, text=True)
+
+
+def the_example(at, drawn):
+    """17"""
+    said = drawn.communicate(timeout=100)[0]
+    type_this = re.search(r"python3 -m stereo\.field live --from (\S+) --rig (\S+)", said)
+    far = [100.0 - 0.9 * k for k in range(6)]                           # the wall, and a stride of 0.9 m each time
+    ps = pairs.load(type_this[1])
+    a = Asking(type_this[2], ps, 0.2)
+    try:
+        reads = lambda s: (s["middle"]["m"], s["middle"]["s"])
+        first = a.get()
+        a.post("walk")
+        t = a.until(lambda t: t["walk"]["state"] in ("good", "refused"))
+        after = []
+        for _ in range(6):
+            t = a.get(after=t["id"])
+            after.append(reads(t))
+        check("example: the wall is said to be a tenth nearer than it is, give or take as much (17)", len(ps) == 6 and "100 m away in the first and 96 in the last" in said
+              and first["moved"] and 80 < reads(first)[0] < 92 and 8 < reads(first)[1] < 20, "%s; %s" % (reads(first), said[-200:]))
+        check("example: and once walked with, where it is (17)", t["walk"]["state"] == "good" and not t["moved"]
+              and all(min(abs(m - z) for z in far) < 2 * e < 6 for m, e in after), "%s; %s" % (t["walk"], np.round(after, 1).tolist()))
     finally:
         a.close()
 
@@ -463,6 +660,15 @@ def from_nothing(ps, at, truth, built, views):
         a.close()
 
 
+def said(f, *a, by=RuntimeError, **kw):
+    """What it says is wrong, or nothing."""
+    try:
+        f(*a, **kw)
+    except by as e:
+        return str(e)
+    return ""
+
+
 # ================================================================ THE CAMERAS
 def stand_in(log, found=(2,), model="imx219", old=False):
     """Modules with the names capture.py imports from Picamera2 and libcamera,
@@ -491,6 +697,7 @@ def stand_in(log, found=(2,), model="imx219", old=False):
         open, begun = set(), []
         silent, dead, busy = set(), set(), set()                          # whose cable is loose, before it is started and while it runs; what others use
         late = []                                                         # s, the next pictures of the right one after the left one's
+        way_s = 0.0                                                       # how long a picture is on its way
 
         def __init__(self, k):
             if k in self.busy:
@@ -531,6 +738,7 @@ def stand_in(log, found=(2,), model="imx219", old=False):
                 self.lost = True                                          # libcamera gives it up for good: it has to be opened again
                 time.sleep(timeout)
                 raise TimeoutError
+            time.sleep(self.way_s)
             return job
 
         def set_controls(self, c):
@@ -551,13 +759,6 @@ def the_cameras(at):
         sys.modules.update(them)
         return them["picamera2"].Picamera2
 
-    def said(f, *a, **kw):
-        try:
-            f(*a, **kw)
-        except RuntimeError as e:
-            return str(e)
-        return ""
-
     ways, capture.heard, capture.STUCK_S = networks(capture), lambda: True, 0.2
     if ways is None:
         print("  --   cameras: whether word gets from one to the other (11): not tried, only Linux as root can take its network away")
@@ -574,12 +775,17 @@ def the_cameras(at):
         cams.close()
         told[hold] = [(k, c["ExposureTime"], c["AeEnable"]) for k, c in log], L.shape, meta["exposure_us"]
     log = []
-    plugged_in(log)
+    them = plugged_in(log)
     cams = capture.Cameras(shrink=2, settle_s=0.0, hold=False)
     cams.swap()
     log.clear()
     meta = [cams.pair()[2] for _ in range(2)]
+    them.way_s, t0 = 0.2, time.time()
+    t = cams.pair()[2]["t"]
+    check("cameras: a pair has the time it was taken, not the time it came (11)", abs(t - t0) < 0.1 < 0.3 < time.time() - t0,
+          "%.3f s after it was asked for; it came %.3f after" % (t - t0, time.time() - t0))
     cams.close()
+    del log[2:]
     check("cameras: swapped, the other one is the left one and finds the exposure (11)",
           [m["cameras"] for m in meta] == [(1, 0)] * 2 and [k for k, _ in log] == [0, 0] and cams.size == (1640, 1232)
           and meta[0]["readout_us"] == 23895, "%s, told %s" % (meta[-1], log))
@@ -851,13 +1057,17 @@ def main():
     rigs.write(truth, at("truth.json"))
     rigs.write(built, at("built.json"))
     ps = pairs.load(at("walk"))
+    drawn = drawing(at)
     the_server(ps, at, truth)
+    a_program(ps, at)
+    a_robot(ps, at)
     the_walk(ps, at, truth)
     the_cameras(at)
     rng = np.random.default_rng(SEED)
     poses = [p for _ in range(2) for p in held_up(built, rng, corners(BOW))[1]]                      # the second lot in case it wants more
     views = [(p[0], v) for p, v in zip(poses, parallel(sheet_shot, [(built, *p, BOW, 500 + k, None) for k, p in enumerate(poses)]))]
     from_nothing(ps, at, truth, built, views)
+    the_example(at, drawn)
     the_page(ps, at, views, keep)
     shutil.rmtree(tmp)
     return check.done()

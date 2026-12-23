@@ -25,7 +25,13 @@ anyone can type works them out beside the live picture, and its verdict
 decides whether the new calibration is taken up.
 
 IT LOOKS ONLY WHILE SOMEONE IS LOOKING.  Work is heat, and heat is what moves
-the calibration.
+the calibration.  What it saw before a rest is not given out as what it sees.
+
+A PROGRAM MAY ASK AS WELL: for all that was measured in a look, for its
+picture, and for what is at a pixel of that picture.  stereo_camera.py is the
+other end of this, one file to copy.  It is told how old everything is and not
+only when it was, because a Pi in a field may not know what time it is; and why
+it gets nothing, in words.
 
 THE PHONE MAY BE THE ONLY SCREEN THERE IS.  So the page is there before the
 cameras are, and what is wrong with them is said on it.
@@ -63,6 +69,7 @@ PINS = 6                  # things followed at once; the oldest makes room
 LOST_S = 10.0             # s out of sight before a pin is given up
 IDLE_S = 5.0              # s after the last browser asked, the cameras rest
 STEPS, STEP_S = 6, 0.8    # the walk: pairs, and s between them, which is a person's pace
+PAGE, CLIENTS = "live.html", ("stereo_camera.py", "stereo_camera_ros.py")        # and what a program copies to ask by
 
 
 class Folder:
@@ -85,7 +92,7 @@ class Folder:
         k = self.k % max(2 * n - 2, 1)
         self.k += 1
         p = self.ps[min(k, 2 * n - 2 - k)]
-        return (*p.read()[::-1 if self.swapped else 1], p.meta)
+        return (*p.read()[::-1 if self.swapped else 1], dict(p.meta, t=time.time()))              # as if they were taken now
 
     def close(self):
         pass
@@ -128,6 +135,7 @@ class Shown:
     quick: Quick
     look:  Look
     pins:  list                     # (name, where it is in this look or None, Reading, whether that was read in this look)
+    taken: float                    # when its pictures were, by time.monotonic()
 
 
 @dataclass
@@ -151,6 +159,7 @@ class Live:
         self.source, self.nearest, self.steps, self.step_s, self.print = source, nearest, steps, step_s, print
         self.quick, self.trouble, self.stopped = None, "", False
         self.kept, self.ids = collections.deque(maxlen=KEPT), itertools.count(1)
+        self.given = collections.deque(maxlen=KEPT)           # those a program has the picture of: it may be a while before it asks about it
         self.pins, self.names = [], (chr(65 + k % 26) for k in itertools.count())
         self.when = collections.deque(maxlen=10)              # when the last looks went up
         self.walk = dict(state="none")
@@ -171,10 +180,11 @@ class Live:
                 if callable(self.source):
                     self.source = self.source()
                 L, R, meta = self.source.pair()
+                taken = time.monotonic() - (time.time() - meta["t"])
                 if self.bench:
                     self.hold_up(L, R, meta)
                 else:
-                    self.see(L, R)
+                    self.see(L, R, taken)
                     self.step(L, R, meta)
                 self.trouble = ""
             except Exception as e:                    # whatever it was, the next pair may well be all right
@@ -185,7 +195,7 @@ class Live:
             with self.new:
                 self.new.notify_all()
 
-    def see(self, L, R):
+    def see(self, L, R, taken):
         quick = self.quick
         if quick is None:
             rig = tasks.like(rigs.read(self.rig_path), L)
@@ -196,7 +206,7 @@ class Live:
         with self.new:
             self.pins = [p for p in self.pins if now - p.seen < LOST_S]
             self.kept.append(Shown(next(self.ids), quick, look, [(p.name, p.at if p.look is look else None, p.reading, p.read == now)
-                                                                 for p in self.pins]))
+                                                                 for p in self.pins], taken))
             self.when.append(now)
 
     # --------------------------------------------------------------- the board
@@ -261,6 +271,11 @@ class Live:
         """The latest look, once there is one after `after`; None if none
         comes."""
         with self.new:
+            last = self.kept[-1].id if self.kept else 0
+            if after > last:                                  # it has the number from before this was switched off and on
+                after = 0
+            if time.monotonic() - self.asked > IDLE_S:        # it was resting: what it saw was then, and so was what went wrong
+                after, self.trouble = last, ""
             self.asked = time.monotonic()
             self.new.notify_all()
             self.new.wait_for(lambda: self.kept and self.kept[-1].id > after or self.trouble, wait_s)
@@ -269,6 +284,11 @@ class Live:
     def state(self):
         rate = (len(self.when) - 1) / (self.when[-1] - self.when[0]) if len(self.when) > 1 else None
         return dict(trouble=self.trouble, walk=self.walk, rate=rate)
+
+    def doubts(self, shown):
+        W, H = shown.quick.rig.size
+        return dict(moved=bool(shown.look.shift_px > CALIBRATION_FLOOR_PX),
+                    rough=bool(shown.quick.calibration_px(W / 2, H / 2, 0.0)[0] > 2 * CALIBRATION_FLOOR_PX))        # it has not been walked with yet
 
     def tell(self, shown, u=None, v=None, w=None):
         """All a browser needs to show the part of a look w pixels wide round
@@ -292,9 +312,7 @@ class Live:
                     dots=[[round(float(x), 1) for x in p] for p in zip(k.m.u, k.m.v, k.range_m)],
                     hundred=metres(q.rig, W / 2, H / 2, q.rig.disparity(100.0), px)[1],
                     scale=(float(q.rig.range(q.d_max)), float(q.rig.range(10 * px))),      # from the nearest to where a tenth is wrong
-                    moved=bool(k.shift_px > CALIBRATION_FLOOR_PX),
-                    rough=bool(q.calibration_px(W / 2, H / 2, 0.0)[0] > 2 * CALIBRATION_FLOOR_PX),         # it has not been walked with yet
-                    jpg=base64.b64encode(cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 80])[1]).decode(), **self.state())
+                    jpg=base64.b64encode(cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 80])[1]).decode(), **self.doubts(shown), **self.state())
 
     def touch(self, id, u, v):
         """Read what is at (u, v) of that look, and follow it from then on."""
@@ -316,6 +334,43 @@ class Live:
             for s in self.kept:
                 if isinstance(s, Shown):
                     s.pins = [p for p in s.pins if p[0] != name]
+
+    # ----------------------------------------------------- a program that asks
+    def meant(self, id=None, after=0.0):
+        """The look a program asks about: the one it names, or the latest."""
+        if id is None:
+            shown = self.newer(after)
+            if not shown:
+                raise NoAnswer(503, self.trouble or "no picture yet: the cameras may still be starting")
+        else:
+            with self.new:
+                shown = next((k for k in [*self.kept, *self.given] if k.id == id), None)
+            if not shown:
+                raise NoAnswer(404, "look %d is not kept any more.  One whose picture was asked for is kept longer" % id)
+        if isinstance(shown, Held):
+            raise NoAnswer(503, "it is not calibrated yet: open its page on a phone, which leads through that")
+        return shown
+
+    def tell_program(self, what, u=None, v=None, **which):
+        """(what it asked for, of which kind that is)."""
+        shown = self.meant(**which)
+        q, k = shown.quick, shown.look
+        W, H = q.rig.size
+        if what == "/picture.jpg":
+            with self.new:
+                if all(k is not shown for k in self.given):
+                    self.given.append(shown)
+            return cv2.imencode(".jpg", q.cut(k, W / 2, H / 2, W, W)[0], [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes(), "image/jpeg"
+        age = time.monotonic() - shown.taken
+        told = dict(id=shown.id, t=round(time.time() - age, 3), age=round(age, 3))
+        if what == "/range":
+            r = q.read(k, W / 2 if u is None else u, H / 2 if v is None else v)
+            told["point"] = r and point(q.rig, r.u, r.v, r.d, r.range_m, r.sigma_m, r.least_m)
+        else:
+            told.update(size=(W, H), f=q.rig.f, points=[point(q.rig, *p) for p in zip(
+                k.m.u, k.m.v, k.m.d, k.range_m, k.sigma_m, k.range_m / (1 + 2 * k.sigma_m / k.range_m))],
+                        **self.doubts(shown), **self.state())
+        return told, "application/json"
 
     # ---------------------------------------------------------------- the walk
     def walking(self):
@@ -367,16 +422,32 @@ def in_words(e):
     return str(e)
 
 
+def point(rig, u, v, d, range_m, sigma_m, least_m):
+    """Something that was measured, for a program: px in the picture; and m,
+    x to the right of the left lens, y down and z forward.  Without those it is
+    only known to be beyond least_m."""
+    out = dict(u=u, v=v, beyond=least_m)
+    if np.isfinite(range_m):
+        x, y = rig.norm(u, v)
+        z = rig.range(d)
+        out.update(x=x * z, y=y * z, z=z, range=range_m, error=sigma_m)
+    return {k: round(float(q), 3) for k, q in out.items()}
+
+
 def say(r):
     """A Reading for a browser; without m it is only known to be beyond `least`."""
     return dict(at=(r.u, r.v), least=r.least_m, **(dict(m=r.range_m, s=r.sigma_m) if np.isfinite(r.range_m) else {}))
 
 
+class NoAnswer(Exception):
+    """Why a program gets none: (the HTTP status, in words)."""
+
+
 class Browser(BaseHTTPRequestHandler):
-    """What a browser may ask.  `live` is put in by `server`."""
+    """What a browser may ask, and a program.  `live` is put in by `server`."""
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True                        # an answer is two writes; the second is not to wait for the first's receipt
-    live, page = None, b""
+    live, files = None, {}
 
     def answer(self, body, kind="application/json", status=200):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -390,9 +461,21 @@ class Browser(BaseHTTPRequestHandler):
     def do_GET(self):
         at = urlsplit(self.path)
         if at.path == "/":
-            return self.answer(self.page, "text/html; charset=utf-8")
+            return self.answer(self.files[PAGE], "text/html; charset=utf-8")
         if at.path == "/board.pdf":
             return self.answer(board.pdf(), "application/pdf")
+        if at.path[1:] in CLIENTS:
+            return self.answer(self.files[at.path[1:]], "text/x-python")
+        if at.path in ("/ranges", "/range", "/picture.jpg"):
+            may = dict(id=int, after=int, **(dict(u=float, v=float) if at.path == "/range" else {}))
+            try:
+                q = {k: may[k](x) for k, x in parse_qsl(at.query, keep_blank_values=True)}
+            except (KeyError, ValueError):
+                return self.answer(dict(trouble="cannot make out  %s" % at.query), status=400)
+            try:
+                return self.answer(*self.live.tell_program(at.path, **q))
+            except NoAnswer as e:
+                return self.answer(dict(trouble=e.args[1]), status=e.args[0])
         if at.path != "/look":
             return self.answer({}, status=404)
         q = {k: float(x) for k, x in parse_qsl(at.query)}
@@ -418,10 +501,12 @@ class Browser(BaseHTTPRequestHandler):
 
 def server(live, port, host=""):
     """The web server over a Live, not yet running."""
-    with open(os.path.join(HERE, "live.html"), "rb") as f:
-        page = f.read()
+    files = {}
+    for name in (PAGE, *CLIENTS):
+        with open(os.path.join(HERE, name), "rb") as f:
+            files[name] = f.read()
     ThreadingHTTPServer.daemon_threads = True
-    return ThreadingHTTPServer((host, port), type("ThisBrowser", (Browser,), dict(live=live, page=page)))
+    return ThreadingHTTPServer((host, port), type("ThisBrowser", (Browser,), dict(live=live, files=files)))
 
 
 def addresses(port):

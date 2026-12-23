@@ -11,16 +11,19 @@ The design's axes: X from the camera's left to its right as one stands before
 it, Y away from the one who looks, Z up from the table the bar stands on in its
 four stands.  The bar's own x runs the other way and its y towards the viewer.
 """
+import json
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 import numpy as np
 
+from firstbar_guide import build_it, try_it
 from stereo import firstbar as fb
 from stereo.printed import octagon
 from truss.spec import Module2
 
+CABLE_W = 12.0                                                           # mm, a cable between its two ends
 CARBON = 'material "Carbon fiber" (density: 1600 kg/m3, modulus: 150 GPa, ultimate: %.0f MPa)\n  color "#2a2c31"' % fb.ROD_MPA
 PRINT, TOOL = "#e8743b", "#c9ced6"
 
@@ -36,6 +39,11 @@ def pt(*v):
 
 def poly(q):
     return "polygon([%s])" % ", ".join(pt(*p) for p in q)
+
+
+def b_edge(bar):
+    """The lower edge of a camera's board, above the table."""
+    return float(bar.board_z[0] + np.abs(bar.stand.extent[:, 1]).max())
 
 
 class Page:
@@ -329,7 +337,51 @@ part "Raspberry Pi 5" {
 
   frame back = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
   frame screw_seats = axis(screw_holes, at: board.top)
-}""" % (n(fb.parts.PI5_G), n(w), n(h), pt(w / 2, h / 2), n(t), ", ".join(pt(*q) for q in fb.PI_HOLES), n(fb.PI_TALLEST), pt(sx - 3.6, sy), pt(sx + 3.6, sy), n(fb.PI_SOCKET_UP), n(h / 2)))
+}""" % (n(fb.parts.PI5_G), n(w), n(h), pt(w / 2, h / 2), n(t), ", ".join(pt(*q) for q in fb.PI_HOLES), n(fb.PI_TALLEST), pt(sx - fb.PI_SOCKET_APART / 2, sy), pt(sx + fb.PI_SOCKET_APART / 2, sy), n(fb.PI_SOCKET_UP), n(h / 2)))
+
+    def cable(self, side):
+        """A camera's ribbon cable where it lies, in the design's own axes."""
+        b, thick, wide, lo = self.bar, 0.3, CABLE_W, b_edge(self.bar)
+        q = np.array([self.at(p) for p in b.ribbon(side)])
+        q = q[np.r_[True, np.any(np.diff(q, axis=0), axis=1)]]
+        out = np.sign(q[-1, 0] - q[0, 0])                                  # which way along X it runs
+        q[0, 1] = self.at(b.on_pi(0, 0, fb.PI_SOCKET_UP))[1]               # it shows from the mouth of the socket on
+        z, end, y1 = q[0, 2], q[-1, 0], q[-1, 1]
+        # straight out of the socket first, and square to the camera at the fold
+        way = np.r_[q[:1, :2], q[:1, :2] - [0, 1.5], q[1:-2, :2], [[end - 2 * out * wide, y1], [end - out * wide / 2, y1]]]
+        run, twist = "", ""
+        if b.arrives(side) < 0:
+            a, c = way[-3], way[-2]
+            stops = [np.array([a[0] + (c[0] - a[0]) * k, (a[1] + c[1]) / 2]) for k in np.linspace(0.3, 0.7, 7)]
+            square = [out * wide, 0]
+            way = [np.r_[way[:-2], [stops[0] - square, stops[0]]], np.r_[[stops[-1], stops[-1] + square], way[-2:]]]
+            turned = ["  sketch turn_%d on yz(%s) { strip = move(turn(rect(%s, %s), %d deg), by: %s) }" % (k, n(x), n(thick), n(wide), 30 * k, pt(y, z)) for k, (x, y) in enumerate(stops)]
+            twist = "\n  // Half a twist.  Without it the contacts would face away from this camera's board.\n%s\n  half_twist = loft([%s])" % (
+                "\n".join(turned), ", ".join("turn_%d" % k for k in range(7)))
+        else:
+            way = [way]
+        for k, w in enumerate(way):
+            run += "\n  sketch run_%d on xy(%s) { strip = stroke([%s], width: %s) }\n  straight_%d = extrude(run_%d, %s)" % (k, n(z - wide / 2), ", ".join(pt(*v) for v in w), n(thick), k, k, n(wide))
+        u, top = out * wide / 2, lo - 0.1
+        self.write("cable_%s.part" % side, """
+part "Camera cable" {
+  material "Polyimide" (density: 1420 kg/m3)
+  color "#e3a53a"
+  mass %s g
+  bought
+  designation "%s"
+
+  // rough: its way is worked out, its shape is not.  From the Pi's socket along the front of the bar.%s%s
+  // Folded once at 45 degrees, which turns it up into the camera's socket.
+  sketch end_plan on xz(%s) {
+    fold = polygon([%s])
+    plug = rect(%s, 8, center: [%s, %s])
+  }
+  end = extrude(end_plan, %s)
+
+  frame where = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}""" % (n(fb.parts.CABLE_G), "Two camera cables for the Raspberry Pi 5, 22-pin to 15-pin, %d mm" % fb.parts.CABLE_MM if side == "left" else "", run, twist, n(-y1 - thick / 2),
+        ", ".join(pt(*v) for v in [(end - u, z - wide / 2), (end + u, z + wide / 2), (end + u, top), (end - u, top)]), n(fb.RIBBON_W), n(end), n(top - 4), n(thick)))
 
     def small(self):
         b = self.bar
@@ -413,6 +465,10 @@ part "Cable tie" {
         join("computer", "raspberry_pi", "back", b.on_pi(0, 0, -fb.PI_T), fwd, (-1, 0, 0))
         for k, q in enumerate(fb.PI_HOLES):
             join("pi_screw_%d" % k, "pi_screws[%d]" % k, "seat", b.on_pi(*q), fwd, (-1, 0, 0))
+        lines.append("\n  // A cable to each camera.  They leave the Pi to opposite sides, so one of them needs half a twist.")
+        for side in ("left", "right"):
+            use("cable_" + side, "cable_" + side, 1)
+            lines.append("  joint cable_way_%s = fixed(world, cable_%s.where, same_way: true)" % (side, side))
         lines.append("\n  // The finished bar stands in the four stands it was glued in, laid on their sides.")
         R = b.side / np.sqrt(3)
         for k, x in enumerate(b.stand_at()):
@@ -437,7 +493,9 @@ assembly "First truss bar" {
         self.rod("diagonal", "Diagonal", b.d_diag, up(web[-1]), "Laid across the outside of two long rods, and a rod's thickness past each.")
         self.rod("short_diagonal", "Short diagonal", b.d_diag, up(web[0]), "It starts beside the camera, not under it.")
         self.rod("end_tie", "End tie", b.d_diag, up(max(size("tie"))), "Holds the one long rod that no diagonal holds at its end.")
-        self.plate(), self.bracket(), self.stand(), self.camera(), self.computer(), self.small(), self.assembly()
+        self.plate(), self.bracket(), self.stand(), self.camera(), self.computer(), self.small(), self.cable("left"), self.cable("right"), self.assembly()
+        for tab in (build_it, try_it):
+            self.files[tab.__name__ + ".tab.txt"] = json.dumps(tab(self), indent=1, ensure_ascii=False) + "\n"
         return self.files
 
 

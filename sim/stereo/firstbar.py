@@ -85,7 +85,8 @@ RIBBON_W = 16.0                    # mm, 15 ways at 1 mm
 PI_BOARD = (85.0, 56.0)
 PI_HOLES = ((3.5, 3.5), (61.5, 3.5), (3.5, 52.5), (61.5, 52.5))
 PI_PAD, PI_T, PI_UNDER, PI_TALLEST = 6.0, 1.6, 2.5, 16.0        # mm: the bare ring round a hole, the board, what it has below and above
-PI_SOCKETS, PI_SOCKET_UP = (51.0, 10.0), 5.6    # the middle of its two camera sockets, and how tall [VERIFY, off photographs]
+PI_SOCKETS, PI_SOCKET_APART, PI_SOCKET_UP = (51.0, 10.0), 7.2, 5.6      # the middle of its two camera sockets, between them, and how tall [VERIFY, off photographs]
+PLUG_MM = 13.0                     # a USB-C plug with a bend in it, from the Pi's edge down [VERIFY]; a straight one and its cable want 35
 
 
 # ============================================================== WHAT IS LAID
@@ -490,12 +491,14 @@ class FirstBar(Design):
 
     def ribbon(self, side):
         """(n, 3) mm: the way a camera's cable runs, end to end.  Out of the
-        Pi's socket, over whatever stands on the Pi beside it, along the front
-        of the bar below the camera plates, and folded up into the camera."""
+        nearer of the Pi's two sockets, over whatever stands on the Pi beside
+        it, along the front of the bar below the camera plates, and folded up
+        into the camera."""
         way, far = (1, 0.0) if side == "right" else (-1, PI_BOARD[0] + 3.0)
+        socket = PI_SOCKETS[0] - way * PI_SOCKET_APART / 2
         # to the left stands the network socket, as tall as anything on the board; to the right nothing is taller than the camera sockets
-        near, over = (PI_SOCKETS[0] - 3.0, PI_SOCKET_UP + 2.0) if side == "right" else (PI_BOARD[0] - 21.0, PI_TALLEST + 2.0)
-        (x0, y0, z0), x1, z1 = self.on_pi(*PI_SOCKETS), self.lenses[side], self.board_z[0]
+        near, over = (socket - 3.0, PI_SOCKET_UP + 2.0) if side == "right" else (PI_BOARD[0] - 21.0, PI_TALLEST + 2.0)
+        (x0, y0, z0), x1, z1 = self.on_pi(socket, PI_SOCKETS[1]), self.lenses[side], self.board_z[0]
         y1 = self.at["top"][0] + (self.d_chord + self.d_rung) / 2 + self.board_y - CAMERA_SOCKET[2] / 2
         return np.array([(x0, y0 + 1.0, z0), (x0 + 3 * way, y0 + PI_SOCKET_UP + 2.0, z0), self.on_pi(near, PI_SOCKETS[1], over),
                          self.on_pi(far, PI_SOCKETS[1], over), (x1, y1, z0), (x1, y1, z1 + 4.0)])
@@ -503,6 +506,29 @@ class FirstBar(Design):
     def slack(self, side):
         """mm of cable left over"""
         return parts.CABLE_MM - float(np.linalg.norm(np.diff(self.ribbon(side), axis=0), axis=1).sum())
+
+    def arrives(self, side):
+        """Which way the contacts face where a cable reaches its camera, if it
+        has them on one side of it at both ends: 1 is towards the board, where
+        they belong, and -1 is away from it.  At the Pi they face the network
+        socket.  A bend carries them round; a fold turns the cable over."""
+        way, facing = np.array([0, 1.0, 0]), np.array([-1.0, 0, 0])
+        for leg in np.diff(self.ribbon(side), axis=0):
+            if leg.any():
+                new = leg / np.linalg.norm(leg)
+                if abs(new @ np.cross(way, facing)) > sqrt(0.5):
+                    facing = -facing
+                else:
+                    c = np.cross(way, new)
+                    facing = facing + np.cross(c, facing) + np.cross(c, np.cross(c, facing)) / (1 + way @ new)
+                way = new
+        return int(np.sign(facing[Y]))
+
+    def half_twist(self, side):
+        """mm of its length a cable loses to half a twist on its straight way
+        along the bar: its edges go round while its middle goes straight."""
+        run = float(np.linalg.norm(np.diff(self.ribbon(side), axis=0)[3])) - 2 * RIBBON_W
+        return run - sqrt(run ** 2 - (pi * RIBBON_W / 2) ** 2)
 
     # ================================================================ PRINTED
     PLATE_BAR = (5.0, 2.0)         # height and depth of the two bars that join the plate's rails

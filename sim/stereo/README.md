@@ -50,7 +50,7 @@ that can be built and that survive handling; `chosen.py` is the record and
 
 ## The first bar, glued at a table
 
-![The first bar in its four stands: three long rods, a zigzag on each side, a camera at each end and the Pi in the middle](firstbar.png)
+![The first bar in its four stands: three long rods, a zigzag on each side, a camera at each end, the Pi in the middle, and a flat cable to each camera, one of them with half a twist](firstbar.png)
 
 The bar above has mitred rods and laser-cut collars, which is how the cell in
 `sim/truss` would make it. `firstbar.py` is the same triangle as one person
@@ -70,7 +70,7 @@ millimetres and that is all. Four printed stands hold the long rods meanwhile.
 
 ```
 python3 sim/scripts/stereo/check_firstbar.py -v          # half a minute: does it fit, hold still and hold
-python3 sim/scripts/stereo/firstbar_cad.py FOLDER        # the bar and its printed parts as a 3D design
+python3 sim/scripts/stereo/firstbar_cad.py FOLDER        # the bar as a 3D design, and how to make it step by step
 ```
 
 `check_firstbar` tries it with the rods laid two millimetres wrong and with glue
@@ -86,6 +86,11 @@ and plastic three to ten times off as well. What came out that no ruler says:
 - **Twelve bays.** Ten would be less to glue and hold 1.7 kg.
 - **A fingertip breaks a thin rod** at 1.4 kg, pressed at its middle. Carry the
   bar by its thick ones.
+- **One of the two camera cables needs half a twist,** whichever kind is bought.
+  They leave the Pi to opposite sides, so one of them reaches its camera with
+  its contacts facing the wrong way. The twist costs it 1 mm of the 22 it has over.
+- **The power cable needs a plug with a bend in it.** Under the Pi there are
+  21 mm when the bar stands on a table.
 
 ## What else there is
 
@@ -387,7 +392,8 @@ motor on its lens that could move it.
   capture, bench, walk, known, measure, sharp and drift by themselves.
 - `scene.py`: the renderer all of it is tried on.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
-- `firstbar.png`: the first bar's 3D design, as `scripts/stereo/firstbar_cad.py` writes it.
+- `firstbar.png`: the first bar's 3D design, as `scripts/stereo/firstbar_cad.py`
+  writes it. The words of its build guide are in `firstbar_guide.py` there.
 
 `scripts/stereo/pretend/` has two cameras that are not there, for libcamera to be
 built with, and `rehearse.py`, which takes `field/` through all that can go wrong with

@@ -13,12 +13,13 @@ it hold still, and does it hold.
    3  it takes the push it is asked to, by the shear a triangle's faces carry
       and Euler's formula.  Must fail: two bays fewer
    4  the cut list is the bar, and comes out of the rods it says to buy.  The
-      cables reach.  Must fail: a bar one mark's width longer to a bay
+      cables reach, one of them with half a twist.  Must fail: a longer bar
    5  the printed parts fit the rods, the cameras and the Pi, stand in no
       camera's view, and print without supports
    6  the stands hold the bar whichever face is up, touch nothing but the long
-      rods and let it out upwards; the finished bar stands in them on its side.
-      Must fail: stands at the marks instead of between them
+      rods and let it out upwards; the finished bar stands in them on its side,
+      with its power plugged in.  Must fail: stands at the marks instead of
+      between them
    7  the 3D design that firstbar_cad.py writes is this bar: its rods are the
       cut list, and every part of it has one place
 """
@@ -201,6 +202,10 @@ def main():
     longer = replace(bar, length=bar.length + bar.bays * 3.0)
     slack = [min(b.slack("left"), b.slack("right")) for b in (bar, longer)]
     check("the cables reach with slack to spare (4)", slack[0] >= fb.RIBBON_SPARE_MM, "%.0f and %.0f mm over" % (bar.slack("left"), bar.slack("right")))
+    check("must fail: a bar %.0f mm longer (4)" % (longer.length - bar.length), slack[1] < fb.RIBBON_SPARE_MM, "%.0f mm over" % slack[1])
+    twist = {side: bar.half_twist(side) for side in bar.lenses if bar.arrives(side) < 0}
+    check("just one of them arrives at its camera the wrong way round, and has the length for half a twist (4)",
+          len(twist) == 1 and all(bar.slack(side) - mm >= fb.RIBBON_SPARE_MM for side, mm in twist.items()), ", ".join("the %s one, %.1f mm" % q for q in twist.items()))
 
     # ------------------------------------------------------------------ 5
     front = bar.at["top"][0]
@@ -285,6 +290,8 @@ def main():
     middle = (g @ at[:, 2] + len(xs) * empty * own) / (g.sum() + len(xs) * empty)
     check("with its cameras looking level it stands by itself, in the stands laid on their sides (6)", deep[0] + 10 < middle < deep[1] - 10,
           "its weight stands %.0f mm in from the front edge of a foot %.0f mm deep" % (deep[1] - middle, np.ptp(deep)))
+    under = bar.on_pi(0, 0)[2] + np.abs(bar.stand.extent[:, 1]).max()
+    check("and leaves room below the Pi for a power plug with a bend in it (6)", under > fb.PLUG_MM + fb.LUMP_MM, "%.0f mm" % under)
 
     # ------------------------------------------------------ 7. the 3D design
     files = Page(bar).all()

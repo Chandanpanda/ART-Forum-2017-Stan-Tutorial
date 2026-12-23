@@ -146,7 +146,10 @@ def align(A, B, pa, pb, warp=None, window=WINDOW, iters=10, reach=4.0, vertical=
     and not interpolated.  pb: (N, 2) where to start in B.  warp: (N, 2, 2),
     how a step in A's window goes in B's: the surface's lean between the two
     eyes, the scale between two moments.  Windows are compared with their
-    mean and contrast removed.  vertical=False looks along the row only.
+    mean and contrast removed.  vertical: True, the row is unknown and solved;
+    False, it is where it starts; or 1 sigma, px, of how well it is known.
+    Then an edge that is nearly level says so in its sigma: along such an edge
+    a little up or down is a long way sideways.
     Returns pb, the correlation reached, the 1 sigma of each coordinate, and
     how far each moved.
     """
@@ -167,6 +170,8 @@ def align(A, B, pa, pb, warp=None, window=WINDOW, iters=10, reach=4.0, vertical=
     p, ncc, sig = p0.copy(), np.zeros(n, np.float32), np.full((n, 2), np.nan, np.float32)
     live = np.where(np.isfinite(p).all(1))[0]
     for _ in range(iters):
+        if not len(live):
+            break
         X, Y = p[live, :1] + GX[live], p[live, 1:] + GY[live]
         q = sample(B, X, Y, READ)
         # the slopes only steer; what the answer rests on is the values
@@ -178,18 +183,21 @@ def align(A, B, pa, pb, warp=None, window=WINDOW, iters=10, reach=4.0, vertical=
         res = a[live] - b
         # derivatives of the normalised window in x and in y
         jx, jy = (qx - (qx @ w)[:, None]) / nq, (qy - (qy @ w)[:, None]) / nq
-        jx, jy = jx - b * ((b * jx) @ w)[:, None], (jy - b * ((b * jy) @ w)[:, None]) * float(vertical)
+        jx, jy = jx - b * ((b * jx) @ w)[:, None], jy - b * ((b * jy) @ w)[:, None]
         a11, a12, a22 = (jx * jx) @ w, (jx * jy) @ w, (jy * jy) @ w
         g1, g2 = (jx * res) @ w, (jy * res) @ w
-        det = np.maximum(a11 * a22 - a12 ** 2, 1e-9 * (a11 + a22) ** 2 + 1e-12)
         noise = (res * res) @ w / n_eff
+        if vertical is False:
+            a12, a22, g2 = 0 * a12, 0 * a22 + 1, 0 * g2
+        elif vertical is not True:                         # what is known of the row, weighed as one more measurement
+            known = noise / vertical ** 2
+            a22, g2 = a22 + known, g2 + known * (p0[live, 1] - p[live, 1])
+        det = np.maximum(a11 * a22 - a12 ** 2, 1e-9 * (a11 + a22) ** 2 + 1e-12)
         ncc[live] = (a[live] * b) @ w
         sig[live, 0], sig[live, 1] = np.sqrt(noise * a22 / det), np.sqrt(noise * a11 / det)
         step = np.stack([(a22 * g1 - a12 * g2) / det, (a11 * g2 - a12 * g1) / det], 1).clip(-1, 1)
         p[live] += step
         live = live[(np.hypot(*step.T) > 2e-3) & (np.abs(p[live] - p0[live]).max(1) < reach)]
-        if not len(live):
-            break
     return p.astype(float), ncc, sig.astype(float), np.linalg.norm(p - p0, axis=1)
 
 

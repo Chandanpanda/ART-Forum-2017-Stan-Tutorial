@@ -1,6 +1,5 @@
 """The command line over capture, bench and tasks: see __init__.py."""
 import argparse
-import json
 import os
 import sys
 
@@ -11,14 +10,8 @@ from .. import rig as rigs
 from . import bench, pairs, tasks
 
 
-def read_rig(path):
-    with open(path) as f:
-        return rigs.StereoRig.from_dict(json.load(f))
-
-
 def write_rig(rig, path):
-    with open(path, "w") as f:
-        json.dump(rig.to_dict(), f, indent=1)
+    rigs.write(rig, path)
     print("written to %s" % path)
 
 
@@ -68,7 +61,11 @@ def main(argv=None):
 
     def command(name, what, rig=True):
         p = sub.add_parser(name, help=what, description=what)
-        p.add_argument("folder", help="of pairs: 0000_L.png, 0000_R.png, ...")
+        if name == "live":
+            p.add_argument("--from", dest="folder", metavar="FOLDER", help="play pairs taken before instead of using the cameras: a rehearsal, "
+                                                                          "on any computer")
+        else:
+            p.add_argument("folder", help="of pairs: 0000_L.png, 0000_R.png, ...")
         p.set_defaults(shrink=1)
         if name not in ("capture", "bench", "sharp"):
             p.add_argument("--shrink", type=int, choices=(1, 2, 3, 4), help="average so many pixels, each way, into one: 2 for a lens that `sharp` finds "
@@ -83,6 +80,11 @@ def main(argv=None):
     p.add_argument("--every", type=float, help="s between pairs; without it each waits for Enter")
     p.add_argument("--left", type=int, default=0, help="the left camera's number")
     p.add_argument("--right", type=int, default=1)
+    p = command("live", "ranges as you look, on a phone's browser")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--left", type=int, default=0, help="the left camera's number")
+    p.add_argument("--right", type=int, default=1)
+    p.add_argument("--out", help="where the calibration goes that walking with it gives; over --rig if not said")
     p = command("bench", "calibrate from pictures of a printed chessboard", rig=False)
     p.add_argument("--board", default="9x6", help="its inner corners, across x down")
     p.add_argument("--square", type=float, required=True, help="mm, one square's side, measured on the print")
@@ -110,6 +112,10 @@ def main(argv=None):
         from . import capture
         capture.take(a.folder, a.count, a.every, a.left, a.right)
         return 0
+    if a.do == "live":
+        from . import live
+        live.serve(a.rig, a.folder, a.out, a.nearest, a.shrink, a.port, (a.left, a.right))
+        return 0
     ps = pairs.load(a.folder, a.shrink)
     if a.do == "bench":
         board = tuple(int(q) for q in a.board.lower().split("x"))
@@ -127,7 +133,7 @@ def main(argv=None):
         print("the temperature did not move enough to say how much per degree" if per is None else
               "per degree: " + ", ".join("%s %+.3f px" % q for q in per.items()))
         return 0
-    rig = read_rig(a.rig)
+    rig = rigs.read(a.rig)
     if a.do == "walk":
         return finish(tasks.recalibrate(rig, ps, a.nearest, say=print), a.out)
     pair = ps[a.pair]

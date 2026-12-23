@@ -8,13 +8,17 @@ computer the pictures are copied to.
     python3 -m stereo.field measure  DIR --rig rig.json     ranges, with their error, and a picture of them
     python3 -m stereo.field sharp    DIR --rig rig.json     how many of the lens's pixels are worth having
     python3 -m stereo.field drift    DIR                    a still scene for an hour: what the warmth moves
+    python3 -m stereo.field live     --rig rig.json         ranges as you point it, on a web page for the phone in your hand
 
 Every one that reads pictures takes --shrink 2, for a lens that `sharp` finds
 too soft for its sensor: the errors quoted are those of a picture sharp to
 the pixel.  Run from sim/.  Everything but `capture` works on a FOLDER OF PAIRS
 (pairs.py), so it runs on the rendered ones in scripts/stereo/check_field.py
-and on pairs taken by any other program alike.  `capture` itself has not been
-run on a real Pi yet.
+and on pairs taken by any other program alike; `live --from DIR` too.
+
+THE CAMERAS THEMSELVES HAVE NOT BEEN MET.  `capture` and `live` take pictures
+through Picamera2, written from its manual and tried on a stand-in for it
+(check_live), not on a real Pi.
 
 Needs numpy and OpenCV (python3-opencv), and python3-picamera2 to capture.
 """

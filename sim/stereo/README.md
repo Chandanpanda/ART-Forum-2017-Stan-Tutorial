@@ -10,7 +10,7 @@ light keeps its calibration, so it has to be able to find it again by
 itself, outdoors, in the hands of someone who has never calibrated anything.**
 
 ```
-python3 sim/scripts/stereo/check_all.py         # every check, about ten minutes on four cores
+python3 sim/scripts/stereo/check_all.py         # every check, about twelve minutes on four cores
 python3 sim/scripts/stereo/sweep_camera.py      # what to build, half a minute
 cd sim && python3 -m stereo.field --help        # what is run on the Raspberry Pi
 ```
@@ -112,6 +112,40 @@ between 0.01 and 0.05 without stopping, 0.03 and 0.06 standing still.
 solver's own sigma is the noise's alone and is a quarter to a half of the
 error left, so it is reported but never promised.
 
+## Live, as you point it
+
+```
+cd sim && python3 -m stereo.field live --rig rig.json                  # on the Pi
+cd sim && python3 -m stereo.field live --rig rig.json --from FOLDER    # pairs taken before, on any computer
+```
+
+It prints an address to open on a phone. Where there is no Wi-Fi, let the phone
+be the hotspot and the Pi join it. The page has the picture with ranges on it,
+the range of whatever is under the cross with the error it states, and up to
+six things pinned and followed, each with how far it is from the one before.
+Closer is up to eight times, cut from the full-size picture. Walking five steps
+is a button on it.
+
+Nearly all the time of `measure` goes into pixels nobody asked about, so
+`quick.py` looks at the whole view roughly and at the places that are asked for
+exactly, in the pictures as they were taken. A look takes 0.1 s and each place
+asked for 0.04 s, on one core of the computer this was written on. **It has not
+been timed on a Pi, or run with real cameras.**
+
+| a finger on | answered | what is said of it |
+|---|---|---|
+| anything, rendered | 84% | 1 in 120 is something that is not there; 96% within twice the error stated |
+| a post 6 to 25 pixels wide | 81% | 84% are the post; the windows alone say 33%, and else the wall behind |
+| a road, where the lidar's points lie smooth | 86% | 90% are what the lidar has at that very point, 3% are nothing it has near |
+
+The road is 600 places on ten of the drives above.
+
+**It says when the cameras have moved.** A nod and a roll show up and down in
+the picture, where nothing else can. A turn sideways is the one that spoils the
+range and cannot be seen, so it is taken to be as large as the other two
+together, and every error stated grows by that. Of the movements `drift.py`
+expects, that is one sigma: 67 in 100 are inside it.
+
 ## What went wrong on the way, and what caught it
 
 Each of these passed something before it failed something better:
@@ -136,6 +170,16 @@ Each of these passed something before it failed something better:
 - **A lens nobody had calibrated came out "good to 0.12 px"** and was 0.6 out.
   The tool now refuses a camera that is further from its bench calibration
   than drifting can take it.
+- **A finger on a post read the wall behind it**, two times in three. A window
+  holds both, and the wall has more in it to match. Stood in the rendered places
+  on purpose, after 1,200 taps on them had found hardly one wrong.
+- **Cameras knocked three pixels out or more said nothing was wrong.** Every match
+  was thrown away for being off its row, and no matches are no evidence. How far
+  the rows are out is found on the small picture first now.
+- **The ground was read a few pixels below the finger**, where there was something
+  to match. From hand height 100 m off, that was 119 m read as 89.
+- **JPEG matches itself.** Its squares lie in the same places in both pictures, so
+  a bland road reads as 8 or 16 pixels. Found on Argoverse's footage; ours is PNG.
 - **Six short 3 mm rods were missing from the parts list**: the weight of the
   rods against their volume caught it.
 
@@ -143,8 +187,9 @@ Each of these passed something before it failed something better:
 
 - **The error of the ground.** A level surface seen from hand height leans so
   much that a match on it is good to 0.17 px and not 0.04 (0.08 with the true
-  lean): the slope comes from the half-size map. Solving it inside the window
-  is the next thing to do to the matcher.
+  lean): the slope comes from the half-size map. `quick.py` says each match of
+  where its edges are, which is a quarter of the error close by, and `measure`
+  does not yet.
 - **A near thing that swings**, a traffic light on its cable, can set the scale
   if it is most of what is near. It is the worst drive in the table, at dusk
   with the road all but black; without the lights it is right to 0.1 px.
@@ -152,8 +197,11 @@ Each of these passed something before it failed something better:
   says.** Two pairs a thirtieth of a second apart at each stop would measure the
   swing instead of guessing it.
 - **Dark, fog, bare walls, still water**: it is a camera.
-- **Speed.** A walk takes about a minute to solve on one laptop core. Live
-  depth on a Pi is not written.
+- **Long level edges**, a roof line, a sill, a cable, look the same all along
+  their row. Most are left alone, but on the road they are what is left of the
+  answers that are wrong.
+- **Speed.** A walk takes about a minute to solve at full size on one laptop
+  core.
 
 ## What to measure first
 
@@ -176,10 +224,12 @@ two of the same**, and `stereo.field capture` refuses a mixed one.
 - `design.py`, `chosen.py`: how a camera is chosen, and the one that was.
 - `rig.py`: two lenses, where they are, and 21 numbers for what has moved.
 - `match.py`: the same point in both pictures.
+- `quick.py`: the same, fast enough to look through, and what is under a finger.
 - `tracks.py`: the same point from one pair to the next.
 - `bundle.py`: from tracks to the 21 numbers.
 - `drift.py`: what can have moved, as a prior.
-- `field/`: capture, bench, walk, known, measure, sharp, drift.
+- `field/`: capture, bench, walk, known, measure, sharp, drift, and live with its
+  page.
 - `scene.py`: the renderer all of it is tried on.
 - `camera.png`: the bar as the frame model has it, by `scripts/stereo/draw_camera.py`.
 

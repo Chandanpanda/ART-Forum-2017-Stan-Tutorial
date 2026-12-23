@@ -1,0 +1,591 @@
+"""The live view: quick.py's ranges against a scene whose every range is known,
+and live.py's page against a browser.
+
+    python3 sim/scripts/stereo/check_live.py [-v] [--look DIR]
+
+   1  matching in the pictures as they were taken is as true as straightening
+      them first, and several times quicker
+   2  a match is said of where its edges are.  Must fail: said of the middle
+      of its window, on the ground close by
+   3  the errors a look states are the errors it has
+   4  what a finger is put on, anywhere and along the horizon: hardly ever
+      something that is not there, and within the error stated.  Must fail:
+      believing the one window under it.  On a post, the post.  Must fail:
+      by the windows round it alone, which is the wall behind it
+   5  the hills are `beyond`, and the sky and a covered lens are nothing
+   6  how far apart two things are stands up to a calibration error that how
+      far off they are does not
+   7  a camera that has nodded or turned says so, however far, and states
+      errors as large as the ones it then has
+   8  what was tapped is followed from step to step
+   9  the page's server: the part asked for, what is touched there, what goes
+      wrong said in words, and rest when nobody is looking
+  10  the walk at the press of a button, from the warning to a calibration
+      that is right.  Must fail: pressing it and standing still
+  11  the right camera is told the left one's exposure (on a stand-in for
+      Picamera2: it says nothing about real ones)
+  12  the page, in a browser the size of a phone, where there is one
+
+--look DIR keeps that browser's screenshots.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import urllib.error
+import urllib.request
+
+from common import H, Report, W, camera, cv2, drift, match, np, parallel, place, scene, shot, spread, step, tracks
+from stereo import quick, rig as rigs
+from stereo.field import live, pairs, tasks
+
+check = Report("check_live")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SEED, TAPS = 3, 60
+POSTS = (1, 2, 4, 5)          # the places that posts are stood in as well
+VIEWS = [(SEED, 0), (SEED, 1), (SEED, 2), (SEED, 3), (SEED, 4)] + [(p, k) for p in (1, 2, 4, 5) for k in (0, 2)]
+
+
+def true_disparity(where, k, truth, belief, u, v):
+    """px that `belief` ought to read at its straightened pixels (u, v) from
+    step k of a place; 0 for the sky."""
+    Z = scene.true_range(place(where), truth, belief, np.atleast_1d(np.asarray(u, float)), np.atleast_1d(np.asarray(v, float)), step(k))
+    return belief.disparity(np.where(np.isfinite(Z), Z, 1e9))
+
+
+def looked(job):
+    """All that is asked of one view: a dict of errors in px."""
+    where, k, (L, R) = job
+    truth, _ = camera(SEED)
+    q = quick.Quick(truth, tasks.d_max(truth))
+    out, look = {}, q.look(L, R)
+    want = lambda u, v: true_disparity(where, k, truth, truth, u, v)
+
+    # 1, 3 ------------------------------------------------ the points of a look
+    m = look.m
+    px = np.hypot(np.maximum(m.sigma, quick.MATCH_PX), q.calibration_px(m.u, m.v, look.shift_px))
+    out["look"] = np.stack([m.d - want(m.u, m.v), px], 1)
+    out["shift"] = look.shift_px
+
+    # 1, 2 ----------------------- the same corners in the raw and the straightened pictures, from the same start
+    Ls, Rs = tracks.rectify(truth, L, R)
+    c = match.corners(Ls, 1500, 16)
+    u, v = np.floor(c).T + 0.5
+    d0 = want(u, v)
+    near = [want(u + a, v + b) for a, b in ((7, 0), (-7, 0), (0, 7), (0, -7))]           # which way the surface leans, where it is one
+    dx, dy = (near[0] - near[1]) / 14, (near[2] - near[3]) / 14
+    flat = (np.abs(near[0] + near[1] - 2 * d0) < 0.05) & (np.abs(near[2] + near[3] - 2 * d0) < 0.05) & (d0 > 2)
+    u, v, d0, dx, dy = (a[flat] for a in (u, v, d0, dx, dy))
+    raw, straight = quick.through(truth, L, R, u, v, d0, dx, dy), match.refine(Ls, Rs, u, v, d0, dx, dy)
+    ok = raw.good() & straight.good()
+    out["raw"] = np.stack([raw.d - (d0 + dx * (raw.u - u) + dy * (raw.v - v)), straight.d - d0], 1)[ok]
+    # the ground, given the lean the rough map has for it
+    g = ok & (dy > 0.3)
+    m = q.exact(L, R, u[g], v[g], *look.surface.at(u[g], v[g]))
+    at = lambda a, b: d0[g] + dx[g] * (a - u[g]) + dy[g] * (b - v[g])
+    out["ground"] = np.stack([m.d - at(m.u, m.v), m.d - at(u[g], v[g])], 1)[m.good()]
+
+    # 4 ------------------------------------------------------------------- taps
+    rng = np.random.default_rng(100 * where + k)
+    U, V = rng.uniform(0.08, 0.92, 2 * TAPS) * W, rng.uniform(0.15, 0.85, 2 * TAPS) * H
+    V[TAPS:] = H / 2 + rng.uniform(-40, 40, TAPS)
+    gu, gv = (g.ravel() for g in np.meshgrid(np.arange(-7, 8, 2.0), np.arange(-7, 8, 2.0)))
+    def off(u, v, d):
+        """From what is there, or, where that is something else a pixel on, from the nearest thing within half a window."""
+        e = d - want(u, v)[0]
+        if abs(e) > 1.5:
+            near = d - want(u + gu, v + gv)
+            e = near[np.argmin(np.abs(near))]
+        return e
+    rows, a_tap = [], 0.0
+    for u, v in zip(U, V):
+        t0 = time.perf_counter()
+        r = q.read(look, u, v)
+        a_tap += (time.perf_counter() - t0) / len(U)
+        at = r and (r.u, r.v) == (u, v)                                # said of the very pixel, and so is the truth, or of a neighbour's
+        near = np.abs(r.d - want(u + gu[np.abs(gu) + np.abs(gv) <= 2], v + gv[np.abs(gu) + np.abs(gv) <= 2])).min() if at else np.nan
+        rows.append((off(r.u, r.v, r.d), np.hypot(r.match_px, r.calibration_px), 1.0, near) if r else (0.0, 1.0, 0.0, np.nan))
+    out["taps"] = np.array(rows)
+    # the hills, 2 km off: a finger on them, read on them
+    U2, V2 = rng.uniform(0.08, 0.92, 400) * W, H / 2 + rng.uniform(-40, 0, 400)
+    hill = lambda u, v: (want(np.add.outer(u, gu).ravel(), np.add.outer(v, gv).ravel()).reshape(-1, len(gu)) < truth.disparity(1500.0)).all(1)
+    rs = [q.read(look, u, v) for u, v in list(zip(U2, V2)) if hill([u], [v])[0]][:12]
+    out["hills"] = np.array([(r.least_m, r.range_m) for r in rs if r and hill([r.u], [r.v])[0]]).reshape(-1, 2)
+
+    # the one window under each, wherever on its row it looks most alike
+    d, _ = zip(*(q._search(look, np.floor([u]) + 0.5, np.floor([v]) + 0.5, v, 0.0) for u, v in zip(U, V)))
+    m = quick.through(truth, L, R, U, V, np.concatenate(d), rows=look.rows)
+    out["one window"] = np.array([off(a, b, c) for a, b, c in zip(m.u[m.good()], m.v[m.good()], m.d[m.good()])])
+
+    # 1 ------------------------------------------------------------------- time
+    t0 = time.perf_counter()
+    for _ in range(3):
+        q.look(L, R)
+    t1 = time.perf_counter()
+    l, r = tracks.rectify(truth, L, R)
+    c = match.corners(l, 300, 12)
+    match.match(l, r, c[:, 0], c[:, 1], q.d_max)
+    out["time"] = (t1 - t0) / 3, time.perf_counter() - t1, a_tap
+    return out
+
+
+def on_posts(where):
+    """A finger on posts 6 to 25 px wide that stand 12 to 120 m off in one of
+    the places, each as light or dark, plain or mottled as it comes: rows of
+    (whether what `read` says is the post, whether what the windows round it
+    say is), 1 or 0, and NaN for no answer."""
+    truth, _ = camera(SEED)
+    rng = np.random.default_rng(1000 + where)
+    leaves, posts = scene.dead_leaves(seed=70 + where), []
+    leaves = leaves - leaves.mean()
+    for x in rng.permutation(np.linspace(-0.52, 0.52, 26)):
+        z, px, h = np.exp(rng.uniform(np.log(12), np.log(120))), rng.uniform(6, 25), rng.uniform(3, 9)
+        paint = scene.Texture((rng.uniform(0.1, 0.9) + rng.uniform(0.03, 0.5) * leaves).astype(np.float32))
+        posts.append(scene.Board(np.array([x * z, 1.6 - h / 2, z]), np.array([1.0, 0, 0]), np.array([0.0, 1, 0]), px * z / truth.f, h, paint,
+                                 25 * truth.f / (px * z), tuple(rng.uniform(0, 900, 2))))
+    among = scene.Scene(place(where).boards + posts)
+    q = quick.Quick(truth, tasks.d_max(truth))
+    look = q.look(*scene.shoot(among, truth, step(0), seed=where))
+    u, rows = np.arange(100.5, W - 100), []
+    for v in rng.uniform(0.25, 0.56, 80) * H:
+        d = truth.disparity(np.minimum(scene.true_range(among, truth, truth, u, np.full(len(u), v), step(0)), 1e9))
+        ends = np.concatenate([[0], np.where(np.abs(np.diff(d)) > 1)[0] + 1, [len(d)]])
+        them = [(a, b) for a, b in zip(ends[1:-2], ends[2:-1]) if 6 <= b - a <= 25 and np.ptp(d[a:b]) < 0.2 and min(d[a] - d[a - 1], d[a] - d[b]) > 1]
+        if them:
+            a, b = them[rng.integers(len(them))]
+            x = u[(a + b) // 2]
+            r = q.read(look, x, v)
+            half = quick.WINDOW // 2
+            U, V = (g.ravel() for g in np.meshgrid(np.floor(x) + 0.5 + np.arange(-3, 4) * half, np.floor(v) + 0.5 + np.arange(-3, 4) * half))
+            s = next(q._around(look, U, V, x, v), None)
+            is_it = lambda e, px: float(abs(e) < max(5 * px, 0.5))
+            rows.append((is_it(r.d - d[a], np.hypot(r.match_px, r.calibration_px)) if r else np.nan,
+                         is_it(s[0][0] - d[a], np.hypot(s[1][0, 0] ** 0.5, 0.15)) if s else np.nan))
+    return np.array(rows)
+
+
+FAR_OFF = np.meshgrid(np.linspace(80, W - 80, 9), np.linspace(80, H - 80, 7))
+
+
+def by_geometry(rig, belief):
+    """(sideways px that `belief` is out for something far off, seen by `rig`;
+    what a perfect look would see of that: its shift_px)."""
+    x, y = rig.norm(*(g.ravel() for g in FAR_OFF))
+    xl, yl, xr, yr = belief.from_raw(*rig.to_raw(x, y, x, y))
+    m = match.Matches(*belief.pix(xl, yl), 0 * xl, (yr - yl) * belief.f, *[0 * xl] * 3)
+    return abs(float(np.median(xl - xr))) * belief.f, quick.out_of_line(belief, m)[1]
+
+
+def drifted(job):
+    """One pair believed by a rig that has moved since: (how many points it
+    still finds; what it sees of the movement, px; what there is to see)."""
+    seed, (L, R) = job
+    truth, _ = camera(SEED)
+    belief = drift.drifted(truth, drift.Drift(), np.random.default_rng(7000 + seed))
+    look = quick.Quick(belief, tasks.d_max(belief)).look(L, R)
+    return len(look.m.u), look.shift_px, by_geometry(truth, belief)[1]
+
+
+# ================================================================ THE BROWSER
+class Asking:
+    """The page's server over a folder of pairs, asked as a browser asks."""
+
+    def __init__(self, rig_path, ps, every_s=0.05, **kw):
+        self.live = live.Live(rig_path, live.Folder(ps, every_s), steps=len(ps), step_s=0.0, **kw)
+        self.web = live.server(self.live, 0, "127.0.0.1")
+        self.url = "http://127.0.0.1:%d/" % self.web.server_address[1]
+        for f in (self.live.run, self.web.serve_forever):
+            threading.Thread(target=f, daemon=True).start()
+
+    def get(self, what="look", **q):
+        with urllib.request.urlopen(self.url + what + ("?" + "&".join("%s=%r" % a for a in q.items()) if q else ""), timeout=30) as r:
+            return json.loads(r.read())
+
+    def post(self, what, **body):
+        with urllib.request.urlopen(urllib.request.Request(self.url + what, json.dumps(body).encode()), timeout=30) as r:
+            return json.loads(r.read())["done"]
+
+    def until(self, true, patience_s=120.0):
+        """The first look of which it is true."""
+        t0, s = time.monotonic(), self.get()
+        while not true(s):
+            if time.monotonic() - t0 > patience_s:
+                raise TimeoutError("never came: %s" % {k: v for k, v in s.items() if k != "jpg"})
+            s = self.get(after=s.get("id", 0))
+        return s
+
+    def close(self):
+        self.live.stop()
+        self.web.shutdown()
+        self.web.server_close()
+
+
+def picture(s):
+    import base64
+    return cv2.imdecode(np.frombuffer(base64.b64decode(s["jpg"]), np.uint8), 0)
+
+
+def the_server(ps, at, truth):
+    """9: everything the page asks of it but the walk."""
+    a = Asking(at("truth.json"), ps)
+    try:
+        s = a.get()
+        W1, H1 = s["size"]
+        im = picture(s)
+        part = a.get(after=0, u=W / 2 + 300, v=1.0, w=W / 4)
+        whole = quick.Quick(truth, 200.0)
+        L = ps[0].read()[0]
+        mine = whole.cut(types.SimpleNamespace(L=L), W / 2, H / 2, W, live.ACROSS)[0]
+        a.live.source.rewind()
+        check("page: the whole picture, straightened, 820 px across (9)", (W1, H1) == (W, H) and im.shape == mine.shape and s["view"] == [W / 2, H / 2, W, H],
+              "%s %s" % (im.shape, s["view"]))
+        check("page: or the part asked for, kept inside it (9)", part["view"] == [W / 2 + 300, H / 8, W / 4, H / 4] and picture(part).shape == im.shape,
+              str(part["view"]))
+
+        # touch something well off, on a look that is a few old by the time the finger lands
+        s = a.get(after=s["id"])
+        shown = next(k for k in a.live.kept if k.id == s["id"])
+        i = int(np.argmin(np.abs(shown.look.range_m - 40.0)))
+        u, v = float(shown.look.m.u[i]), float(shown.look.m.v[i])
+        want = shown.quick.read(shown.look, u, v)
+        a.until(lambda t: t["id"] >= s["id"] + 2)
+        got = a.post("pin", id=s["id"], u=u, v=v)
+        check("page: a finger is read on the picture it landed on (9)", want is not None and got and got["m"] == want.range_m, "%s, want %s" % (got, want))
+        other = int(np.argmax(np.where(shown.look.range_m < 80, np.abs(shown.look.m.u - u), 0)))
+        second = a.post("pin", id=s["id"], u=float(shown.look.m.u[other]), v=float(shown.look.m.v[other]))
+        t = a.until(lambda t: len(t["pins"]) == 2 and all(p["at"] for p in t["pins"]), 20.0)
+        check("page: what was touched is in the looks that follow, with how far it is to the one before (9)",
+              [p["name"] for p in t["pins"]] == [got["name"], second["name"]] and t["pins"][1].get("gap", {}).get("to") == got["name"], str(t["pins"]))
+        a.post("unpin", name=got["name"])
+        t = a.get(after=t["id"])
+        check("page: and is gone when it is taken away (9)", [p["name"] for p in t["pins"]] == [second["name"]], str(t["pins"]))
+        none = a.post("pin", id=t["id"], u=W / 2, v=12.0)
+        check("page: nothing is pinned where there is nothing (9)", none is None, str(none))
+
+        # the cameras fail, say so, and come back
+        whole_pair, a.live.source.pair = a.live.source.pair, lambda: (_ for _ in ()).throw(RuntimeError("the two cameras are 3.0 ms apart and stay there"))
+        t0 = time.monotonic()
+        while not (s := a.get(after=1e9)).get("trouble") and time.monotonic() - t0 < 20:
+            pass
+        a.live.source.pair = whole_pair
+        t = a.until(lambda t: not t["trouble"] and "jpg" in t, 20.0)
+        check("page: what goes wrong is said in words, and got over (9)", "3.0 ms" in s.get("trouble", "") and "jpg" in t, s.get("trouble", ""))
+        try:
+            a.get("etc/passwd")
+            code = 200
+        except urllib.error.HTTPError as e:
+            code = e.code
+        with urllib.request.urlopen(a.url) as r:
+            page = r.read().decode()
+        check("page: is served, and nothing else is (9)", code == 404 and "<canvas" in page and "http://" not in page and "https://" not in page, "%d" % code)
+    finally:
+        a.close()
+
+    # nobody asks: it stops looking, and starts again for the next who does
+    keep, live.IDLE_S = live.IDLE_S, 0.4
+    a = Asking(at("truth.json"), ps)
+    try:
+        a.get()
+        time.sleep(1.2)
+        n = a.live.kept[-1].id
+        time.sleep(0.8)
+        still = a.live.kept[-1].id == n
+        s = a.get(after=n)
+        check("page: it rests when nobody is looking, and wakes (9)", still and s["id"] > n, "%d then %d" % (n, s["id"]))
+    finally:
+        a.close()
+        live.IDLE_S = keep
+
+
+def the_walk(ps, at, truth):
+    """10: the button, with a camera that has moved since the bench."""
+    want = 1 / true_disparity(SEED, 0, truth, truth, W / 2, H / 2)[0]
+    a = Asking(at("built.json"), ps, 0.2, out=at("walked.json"))
+    try:
+        s = a.get()
+        first = s["middle"]
+        a.post("walk")
+        seen = []
+        t = a.until(lambda t: seen.append(t["walk"]) or t["walk"]["state"] in ("good", "refused"))
+        steps = [w["taken"] for w in seen if w["state"] == "walking"]
+        check("walk: it warns, counts the steps, and works it out beside the picture (10)",
+              s["moved"] and steps == sorted(steps) and any(w["state"] == "working" for w in seen), "%s" % [w["state"] for w in seen][::3])
+        a.live.source.rewind()
+        t = a.until(lambda t: not t["moved"], 20.0)
+        rig = rigs.read(at("walked.json"))
+        e = [rigs.misread(truth, r, np.array([[0.0, 0.0, 100.0]]))[0][0] for r in (rigs.read(at("built.json")), rig)]
+        check("walk: and what it then believes is right (10)", t["walk"]["state"] == "good" and abs(e[1]) < tasks.CALIBRATION_FLOOR_PX,
+              "%s; error at 100 m %.2f px before, %.3f after; %s then %s in the middle, 1/d %.3f" % (t["walk"], e[0], e[1], first, t["middle"], want))
+        n = len(os.listdir(os.path.join(os.path.dirname(at("walked.json")), "walks")))
+        check("walk: the pictures it was worked out from are kept beside it (10)", n == 1, "%d walks" % n)
+    finally:
+        a.close()
+    # the same button, and nobody walks
+    before = open(at("built.json")).read()
+    a = Asking(at("built.json"), ps[:1] * 5, 0.2)
+    try:
+        a.post("walk")
+        t = a.until(lambda t: t["walk"]["state"] in ("good", "refused"))
+        check("must fail: standing still, and the old calibration is kept (10)", t["walk"]["state"] == "refused" and open(at("built.json")).read() == before
+              and t["moved"], str(t["walk"]))
+    finally:
+        a.close()
+
+
+# ================================================================ THE CAMERAS
+def stand_in(log):
+    """Modules with the names capture.py imports from Picamera2 and libcamera,
+    and cameras that note what they are told."""
+    class Request:
+        def __init__(self, cam, t):
+            self.cam, self.t = cam, t
+
+        def get_metadata(self):
+            return dict(SensorTimestamp=self.t, ExposureTime=self.cam.exposure, AnalogueGain=1.5, SensorTemperature=40.0)
+
+        def make_array(self, _):
+            w, h = self.cam.size
+            return np.full((h * 3 // 2, w + 8), 100, np.uint8)            # YUV420, with a stride wider than the picture
+
+        def release(self):
+            pass
+
+    class Picamera2:
+        sensor_resolution = (3280, 2464)
+        camera_controls = {"SyncMode": None}
+
+        def __init__(self, k):
+            self.k, self.exposure = k, 5000
+
+        @staticmethod
+        def global_camera_info():
+            return [dict(Model="imx219"), dict(Model="imx219")]
+
+        def create_still_configuration(self, main, buffer_count, controls):
+            return main
+
+        def configure(self, c):
+            self.size = c["size"]
+
+        def start(self):
+            pass
+
+        stop = start
+
+        def capture_sync_request(self, wait):
+            return Request(self, 0)
+
+        def capture_request(self, wait, flush):
+            self.exposure += 100 if self.k == 0 else 0                    # it is getting darker
+            return Request(self, 1000 * self.k)
+
+        def wait(self, j):
+            return j
+
+        def capture_metadata(self):
+            return Request(self, 0).get_metadata()
+
+        def set_controls(self, c):
+            log.append((self.k, c))
+
+    enum = types.SimpleNamespace(Server=1, Client=2)
+    controls = types.SimpleNamespace(rpi=types.SimpleNamespace(SyncModeEnum=enum), AeExposureModeEnum=types.SimpleNamespace(Short=1))
+    return {"picamera2": types.SimpleNamespace(Picamera2=Picamera2), "libcamera": types.SimpleNamespace(controls=controls)}
+
+
+def the_cameras():
+    from stereo.field import capture
+    told = {}
+    for hold in (True, False):
+        log = []
+        sys.modules.update(stand_in(log))
+        cams = capture.Cameras(size=(W, H), settle_s=0.0, hold=hold)
+        for _ in range(3):
+            L, R, meta = cams.pair()
+        cams.close()
+        told[hold] = [(k, c["ExposureTime"], c["AeEnable"]) for k, c in log], L.shape, meta["exposure_us"]
+    for name in ("picamera2", "libcamera"):
+        del sys.modules[name]
+    check("cameras: held, both are given one exposure and left with it (11)", told[True][0] == [(0, 5000, False), (1, 5000, False)] and told[True][1] == (H, W),
+          str(told[True]))
+    check("cameras: looking about, the left is left to find it and the right is told each time (11)",
+          told[False][0] == [(1, 5000, False), (1, 5100, False), (1, 5200, False), (1, 5300, False)] and told[False][2] == 5300, str(told[False]))
+
+
+def the_page(ps, at, keep):
+    """12: a phone's browser, if this computer has one to be a phone with."""
+    a = Asking(at("truth.json"), ps, 0.3)
+    try:
+        p = subprocess.run(["node", os.path.join(HERE, "live_page.js"), a.url, keep or "-"], capture_output=True, text=True, timeout=100)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        p = types.SimpleNamespace(stdout="", stderr=str(e), returncode=3)
+    finally:
+        a.close()
+    if "Cannot find module 'playwright'" in p.stderr or p.returncode == 3 and "node" in p.stderr:
+        print("  --   the page itself (12): not tried, this computer has no node with playwright")
+        return
+    try:
+        g = json.loads(p.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        g = {}
+    check("browser: the page comes up with a range in the middle and no errors (12)", g.get("errors") == [] and g.get("middle", "").replace(",", "").startswith("1"),
+          "%s %s" % (g, p.stderr[-300:]))
+    check("browser: a touch puts a pin there and lists it, the cross taking it away again (12)", g.get("pins") == [1, 2, 1], str(g.get("pins")))
+    check("browser: pinching and the buttons go closer, and what was between the fingers stays there (12)",
+          g.get("zoom") == ["4×"] and g.get("pinch", 0) > 1.5 and g.get("held", 99) < 2.0, str({k: g.get(k) for k in ("zoom", "pinch", "held")}))
+    check("browser: nothing sticks out sideways, upright or on its side (12)", g.get("spill") == [0, 0], str(g.get("spill")))
+
+
+def main():
+    keep = sys.argv[sys.argv.index("--look") + 1] if "--look" in sys.argv else None
+    truth, built = camera(SEED)
+    for p in {p for p, _ in VIEWS}:
+        place(p)                                           # made once, here, for every process to inherit
+    shots = parallel(shot, [(p, truth, step(k), 900 + 10 * p + k, None) for p, k in VIEWS])
+    got = parallel(looked, [(p, k, s) for (p, k), s in zip(VIEWS, shots)])
+    every = lambda name: np.concatenate([g[name] for g in got])
+
+    # 1, 2, 3
+    raw = every("raw")
+    check("matching in the raw pictures scatters no more than in straightened ones (1)", spread(raw[:, 0]) < 1.05 * spread(raw[:, 1]),
+          "%.4f px and %.4f, %d points" % (spread(raw[:, 0]), spread(raw[:, 1]), len(raw)))
+    check("and has no bias of its own, to 0.01 px (1)", abs(np.median(raw[:, 0])) < 0.01, "%+.4f px, straightened %+.4f" % tuple(np.median(raw, 0)))
+    t = np.median([g["time"] for g in got], 0)
+    check("a look takes under a fifth of the time (1)", t[0] < t[1] / 5,
+          "%.0f ms, against %.0f to straighten, match and refine 300 points; and %.0f for each place touched" % tuple(1e3 * t))
+    g = every("ground")
+    check("must fail: a match on near ground said of its window's middle and not its edges (2)", spread(g[:, 1]) > 1.5 * spread(g[:, 0]),
+          "%.2f px of the edges, %.2f of the middle, %d points" % (spread(g[:, 0]), spread(g[:, 1]), len(g)))
+    e = every("look")
+    z = np.abs(e[:, 0]) / e[:, 1]
+    check("a look's points: two in three within the error stated, 19 in 20 within twice it (3)", np.mean(z < 1) > 0.68 and np.mean(z < 2) > 0.95,
+          "%.0f%% and %.0f%% of %d" % (100 * np.mean(z < 1), 100 * np.mean(z < 2), len(z)))
+
+    # 4
+    taps = np.stack([g["taps"] for g in got])
+    for what, part in (("anywhere", taps[:, :TAPS]), ("along the horizon", taps[:, TAPS:])):
+        f = part.reshape(-1, 4)
+        f, asked = f[f[:, 2] > 0], len(f)
+        z = np.abs(f[:, 0]) / f[:, 1]
+        wrong = (z > 5) & (np.abs(f[:, 0]) > 0.5)
+        check("a finger %s: four in five are answered, 19 in 20 of those within twice the error stated (4)" % what,
+              len(f) > 0.8 * asked and np.mean(z < 2) > 0.95, "%d of %d; %.0f%% within it, %.1f%% within twice" % (len(f), asked, 100 * np.mean(z < 1), 100 * np.mean(z < 2)))
+        check("a finger %s: fewer than 1 in 50 are something that is not there (4)" % what, wrong.mean() < 0.02, "%d of %d" % (wrong.sum(), len(f)))
+    f = taps.reshape(-1, 4)
+    f = f[np.isfinite(f[:, 3])]
+    there = f[:, 3] < np.maximum(2 * f[:, 1], 0.5)
+    check("a finger: three in five answers are said of the very pixel, and nine in ten of those are what is at it or a pixel off (4)",
+          len(f) > 0.6 * (taps[..., 2] > 0).sum() and there.mean() > 0.9, "%d of %d; %.1f%%" % (len(f), (taps[..., 2] > 0).sum(), 100 * there.mean()))
+    one, read = np.abs(every("one window")), np.abs(taps[taps[:, :, 2] > 0][:, 0])
+    check("must fail: believing the one window under it: half are answered, twice as many of them wrongly (4)",
+          len(one) < 0.65 * taps[..., 0].size and np.mean(one > 1.0) > 1.5 * np.mean(read > 1.0),
+          "%d of %d; %.1f%% over a pixel out, against %.1f%%" % (len(one), taps[..., 0].size, 100 * np.mean(one > 1.0), 100 * np.mean(read > 1.0)))
+    p = np.concatenate(parallel(on_posts, POSTS))
+    said, right = np.isfinite(p).mean(0), np.nanmean(p, 0)
+    check("a finger on a post 6 to 25 px wide: three in four are answered, and five in six of those are the post (4)", said[0] > 0.75 and right[0] > 0.83,
+          "%.0f%% of %d; %.0f%%" % (100 * said[0], len(p), 100 * right[0]))
+    check("must fail: by the windows round it alone (4)", right[1] < 0.6, "%.0f%% are the post" % (100 * right[1]))
+
+    # 5
+    far = every("hills")
+    check("the hills at 2 km are said to be beyond something they are beyond (5)", len(far) > 30 and np.mean((far[:, 0] < 2100) & (far[:, 1] > 500)) > 0.95,
+          "%d places; beyond %.0f m typically, %.0f at most; %d of them with a range" % (len(far), np.median(far[:, 0]), far[:, 0].max(), np.isfinite(far[:, 1]).sum()))
+    q = quick.Quick(truth, tasks.d_max(truth))
+    look = q.look(*shots[1])
+    sky = scene.true_range(place(SEED), truth, truth, *(g.ravel() for g in np.meshgrid(np.arange(60, W - 60, 40.0), np.arange(40, 200, 20.0))), step(1))
+    U, V = (g.ravel()[~np.isfinite(sky)] for g in np.meshgrid(np.arange(60, W - 60, 40.0), np.arange(40, 200, 20.0)))
+    gu, gv = (g.ravel() for g in np.meshgrid(np.arange(-7, 8, 1.0), np.arange(-7, 8, 1.0)))
+    blue = [r for r in (q.read(look, u, v) for u, v in zip(U, V)) if r and np.abs(r.d - true_disparity(SEED, 1, truth, truth, r.u + gu, r.v + gv)).min() > 0.5]
+    rng = np.random.default_rng(1)
+    dark = [np.clip(rng.normal(3, 1.5, (H, W)), 0, 255).astype(np.uint8) for _ in "LR"]
+    lid = q.look(*dark)
+    check("the sky is nothing but what stands against it, 49 times in 50, and a covered lens is nothing (5)", len(blue) < 0.02 * len(U) and len(lid.m.u) == 0 and q.read(lid, W / 2, H / 2) is None,
+          "%d of %d in the sky; %d points in the dark" % (len(blue), len(U), len(lid.m.u)))
+
+    # 6: two things as far off as one another, seen by a rig whose yaw is half a pixel out
+    out = quick.Quick(truth.moved(truth.c + np.eye(rigs.NC)[1] * 0.5 / truth.f), tasks.d_max(truth))
+    look = out.look(*shots[0])
+    m = look.m
+    d = true_disparity(SEED, 0, truth, out.rig, m.u, m.v)
+    far = np.where((d < truth.disparity(50.0)) & (d > truth.disparity(150.0)) & (np.abs(m.d - d) < 2))[0]
+    gap, own = [], []
+    P = np.stack([*out.rig.norm(m.u, m.v), np.ones(len(d))], 1) * out.rig.range(d)[:, None]
+    for n, i in enumerate(far):
+        for j in far[n + 1:]:
+            true = np.linalg.norm(P[i] - P[j])
+            if true > 5 and abs(d[i] - d[j]) < 0.3:                    # side by side, not one behind the other
+                r = [quick.Reading(m.u[k], m.v[k], look.range_m[k], look.sigma_m[k], 0.0, 1, m.d[k], quick.MATCH_PX, 0.5) for k in (i, j)]
+                g, s = out.between((m.u[i], m.v[i], r[0]), (m.u[j], m.v[j], r[1]))
+                gap.append((g - true, s, true))
+                own.append(abs(look.range_m[i] / (out.rig.range(d[i]) * np.linalg.norm([*out.rig.norm(m.u[i], m.v[i]), 1.0])) - 1) * out.rig.range(d[i]))
+    gap = np.array(gap)
+    check("half a pixel out, two things side by side at 50 to 150 m: their gap is five times nearer right than their range (6)",
+          len(gap) > 20 and 5 * np.median(np.abs(gap[:, 0])) < np.median(own), "%.2f m of %.0f, against %.1f m; %d pairs" % (
+              np.median(np.abs(gap[:, 0])), np.median(gap[:, 2]), np.median(own), len(gap)))
+    check("and within twice the error stated for it (6)", np.mean(np.abs(gap[:, 0]) < 2 * gap[:, 1]) > 0.95, "%.0f%%" % (100 * np.mean(np.abs(gap[:, 0]) < 2 * gap[:, 1])))
+
+    # 7
+    said = []
+    for axis, turn in ((0, 1e-3), (2, 2e-3)):                          # a nod, and a turn about its own axis
+        r = truth.moved(truth.c + np.eye(rigs.NC)[axis] * turn)
+        said.append(quick.Quick(r, tasks.d_max(r)).look(*shots[0]).shift_px)
+    still = max(g["shift"] for g in got)
+    f = truth.f / 1000                                                 # px a mrad
+    check("a nod of 1 mrad and a turn of 2 are seen for what they are, and standing still is not (7)",
+          abs(said[0] / f - 1) < 0.1 and abs(said[1] / f - 2) < 0.2 and still < 0.05, "%.2f mrad and %.2f, against %.3f px at rest" % (said[0] / f, said[1] / f, still))
+    D = np.array(parallel(drifted, [(s, shots[0]) for s in range(24)]))
+    check("after moving as drift.py says it may, however far, it finds its points and sees what there is to see (7)",
+          D[:, 0].min() > 0.5 * len(got[0]["look"]) and np.all(np.abs(D[:, 1] - D[:, 2]) < np.maximum(0.4, 0.2 * D[:, 2])),
+          "%d points at the least and %d typically, against %d unmoved; %.1f px typically and up to %.1f, never more than %.2f from what it is" % (
+              D[:, 0].min(), np.median(D[:, 0]), len(got[0]["look"]), np.median(D[:, 1]), D[:, 1].max(), np.abs(D[:, 1] - D[:, 2]).max()))
+    rng = np.random.default_rng(0)
+    e, s = np.array([by_geometry(truth, drift.drifted(truth, drift.Drift(), rng)) for _ in range(600)]).T
+    s = np.hypot(s, quick.CALIBRATION_FLOOR_PX)
+    check("and what is stated for it is 1 sigma of what cannot be seen, near enough (7)", 0.6 < np.mean(e < s) < 0.75 and np.mean(e < 2 * s) > 0.83,
+          "%.0f%% of %d such movements within one, %.0f%% within two" % (100 * np.mean(e < s), len(e), 100 * np.mean(e < 2 * s)))
+
+    # 8
+    looks = [q.look(*s) for s in shots[:5]]
+    A = truth.rectification()
+    m = looks[0].m
+    d = true_disparity(SEED, 0, truth, truth, m.u, m.v)
+    pick = np.where((np.abs(m.d - d) < 0.5) & (d < truth.disparity(12.0)) & (np.abs(m.u - W / 2) < W / 4) & (np.abs(m.v - H / 2) < H / 4))[0][::4]
+    M0 = step(0)
+    miss, lost = [], 0
+    for i in pick:
+        X = (np.array([*truth.norm(m.u[i], m.v[i]), 1.0]) * truth.range(d[i])) @ A @ M0.R + M0.C
+        pin = live.Pin("A", looks[0], (m.u[i], m.v[i]), looks[0], (m.u[i], m.v[i]), 0.0, None, 0.0)
+        for k, look in enumerate(looks[1:], 1):
+            pin.follow(q, look, float(k))
+        M = step(4)
+        x = A @ (M.R @ (X - M.C))
+        if pin.look is looks[4]:
+            miss.append(np.hypot(*(np.array(truth.pix(x[0] / x[2], x[1] / x[2])) - pin.at)))
+        else:
+            lost += 1
+    check("four steps on, what was tapped is still what is followed, to a finger's breadth (8)", len(miss) > 0.7 * len(pick) and np.percentile(miss, 90) < 8.0,
+          "%d of %d; %.1f px off typically, %.1f at worst" % (len(miss), len(pick), np.median(miss), np.max(miss)))
+
+    # 9 to 12
+    tmp = tempfile.mkdtemp(prefix="stereo_live_")
+    at = lambda n: os.path.join(tmp, n)
+    for k in range(5):
+        pairs.save(at("walk"), k, *shots[k])
+    rigs.write(truth, at("truth.json"))
+    rigs.write(built, at("built.json"))
+    ps = pairs.load(at("walk"))
+    the_server(ps, at, truth)
+    the_walk(ps, at, truth)
+    the_cameras()
+    the_page(ps, at, keep)
+    shutil.rmtree(tmp)
+    return check.done()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,8 +4,11 @@
     0001_L.png  0001_R.png  0001.json  ...
 
 Pictures are single channel or are read as such, straight off the sensor:
-not undistorted, not cropped, not scaled differently from one another.  The
-json is optional and so is everything in it:
+not undistorted, not cropped, not scaled differently from one another.  And
+NOT JPEG: it codes a picture in squares of 8 px that lie in the same places in
+both, so on a bland surface, a road far off or a painted wall, the squares
+match one another at 0, 8, 16 px and that is read for a range.  The json is
+optional and so is everything in it:
 
     t           s, when it was taken
     temp_L, temp_R   C, the sensors' own thermometers

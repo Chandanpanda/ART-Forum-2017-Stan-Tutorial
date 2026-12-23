@@ -39,6 +39,7 @@ the repo's: pixel (i, j) covers [j, j+1) x [i, i+1), its centre is at
 (j + 0.5, i + 0.5).  OpenCV puts it at (j, i), so every call into cv2 from
 this package shifts by half a pixel.
 """
+import json
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -220,6 +221,16 @@ class StereoRig:
                    np.array(d.get("moved", np.zeros(NC))), np.array(d.get("moved_cov", np.zeros((NC, NC)))),
                    d.get("name", "stereo"), np.array(d.get("bench_sigma", np.zeros(NC))),
                    bool(d.get("rolling", False)))
+
+
+def read(path):
+    with open(path) as f:
+        return StereoRig.from_dict(json.load(f))
+
+
+def write(rig, path):
+    with open(path, "w") as f:
+        json.dump(rig.to_dict(), f, indent=1)
 
 
 def ideal(lens, B, name="stereo"):

@@ -8,8 +8,9 @@ on a sheet with a square's width of white all round, which is what the
 detector looks for, and a line to hold a rule against, because printers
 shrink.
 
-It need not be perfectly flat or printed quite to size: bench.py finds the
-board's own shape.  It does need to KEEP it, so stick it to something stiff.
+It need not be quite flat, or printed quite to size, or stay just as it is:
+bench.py finds the board's own shape, and how it gave in each view.  Bent like a
+parabola, that is, so stick it to card or board; loose paper does as it likes.
 """
 BOARD = (9, 6)                       # inner corners, across and down: one odd and one even, so that it has a right way up
 A0 = (841, 1189)                     # mm (ISO 216); each size after it is the one before folded across
@@ -45,7 +46,7 @@ def pdf(name="A3", board=BOARD):
     draw += ["0.4 g 0.4 G 0.25 w"] + ["%g %g m %g %g l S" % q for q in ((left, low, left + rule, low), (left, low - 2, left, low + 2),
                                                                       (left + rule, low - 2, left + rule, low + 2))]
     draw += ["BT /F 3.6 Tf %g %g Td (%s) Tj ET" % (left, low + 3, "%d x %d squares of %d mm.  Print at 100%%, not fitted to the page: this line is "
-                                                  "%d mm.  Stick it to something stiff." % (board[0] + 1, board[1] + 1, a, rule))]
+                                                  "%d mm.  Stick it to board or thick card." % (board[0] + 1, board[1] + 1, a, rule))]
     stream = "\n".join(draw)
     parts = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
              "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>"

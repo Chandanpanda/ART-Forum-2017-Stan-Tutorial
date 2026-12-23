@@ -12,8 +12,23 @@ in the middle, which nobody sees, put the lenses 8 px out where the usual way
 (Zhang 2000, OpenCV's) takes it for flat, and no walking mended that.  So
 where each corner really is on the board is solved for along with the lenses
 (Strobl & Hirzinger 2011), by one adjustment over all the pictures of both
-cameras.  Then 5 mm does no harm, nor a printer that stretches one way.  What
-the board must not do is change between pictures.
+cameras.  Then 5 mm does no harm, nor a printer that stretches one way.
+
+NOR IS IT THE SAME TWICE, held by one side and then by the other.  Half a
+millimetre of that and the adjustment was not sure of a lens however many
+pictures it had.  So each view has its own bend, on top of the shape they all
+share.
+
+A HAND IS NEVER STILL.  A Pi camera reads its lines out one after another, and
+a board held free in two hands goes on by a pixel or three between the first
+and the last.  So how it was turning and going in each view is solved for too.
+
+HOW MUCH THE HANDS AND THE BOARD GAVE comes out of the pictures themselves, and
+a steady board on a stand is paid for it with fewer of them.
+
+PIXELS ARE SQUARE, and are held to it.  A picture that is stretched from top to
+bottom is what a sinking board looks like, and the walk has no number for one:
+with the height left free it vouched for calibrations it could not mend.
 
 A HAND OVER THE EDGE of the board does not always stop it being found: one
 time in four it is, with the covered corners guessed, some of them 20 px out.
@@ -32,7 +47,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 
-from batline.rig.lens import Lens, rodrigues, rvec
+from batline.rig.lens import Lens, rodrigues, rvec, skew
 
 from .. import match
 from ..rig import I_B, I_L, I_R, I_W, NC, StereoRig, across
@@ -40,17 +55,26 @@ from ..rig import I_B, I_L, I_R, I_W, NC, StereoRig, across
 GLOBAL_SHUTTER = ("imx296", "ov9281", "ov7251")      # the ones sold for the Pi; every other camera for it rolls
 MIN_VIEWS = 6             # Zhang's method needs 3; the rest pay for the distortion and the board's shape
 SMALL = 410               # px across: large enough to find a board on that fills a third of the picture, and thirty times quicker
-CORNER_PX = 0.1           # 1 sigma of a corner on a real picture, until the fit says otherwise
-CREEP_PX = 0.2            # and of how far the board has moved between the first line read out and the last: live.py holds it to that
-BOW_M, PRINT_M = 5e-3, 5e-4       # 1 sigma of where a corner is on the board: off its plane, and along it, where a printer
-                          # is out by up to a third of a percent
+CORNER_PX = 0.1           # 1 sigma of a corner on a real picture, until the fit says it is worse
+PIXELS = 1e-4             # of how much taller than wide a pixel is.  OpenCV's photographs say 0.0003 and -0.0004, give or take 0.0002
+HAND_RAD, HAND_M = 2e-3, 1e-3     # of how far the board has turned and gone, each way, between the first line read out and the last,
+                          # in hands that do not even try.  How steady they were comes out of the pictures
+GIVE_M = 3e-3             # of how much the board is bent more in one view than in the next, middle to edge, if it is only a sheet of card.  How
+                          # much it did comes out as well
+BOW_M, PRINT_M = 5e-3, 5e-4       # of where a corner is on the board: off its plane, and along it, where a printer is out by up to a
+                          # third of a percent
+RULE_M = 5e-4             # of a length read off a steel rule
 WRONG = 5.0               # sigmas out, and a corner is not where it was said to be: one good one in 270,000
-ENOUGH_PX = 0.5           # rms over the picture, what may still be wrong with a lens that is free to point where it likes.
-                          # Up to here all of 126 walks came under the budget's 0.15 px; beyond 0.7, 15 of 68 did not, and
-                          # the walk vouched for every one of them (check_bench tries it again)
+ENOUGH_PX = 0.7           # rms over the picture, what may still be wrong with a lens that is free to point where it likes.
+                          # Up to here 209 of 210 walks came under the budget's 0.15 px and the other to 0.158; beyond it 6 of 110
+                          # did not (check_bench tries it again)
 TRUST = 3.0               # times the adjustment's own standard deviations, for what no simulation has thought of
 POSE_RAD, POSE_M = 5e-3, 5e-3     # 1 sigma allowed the pair's pose from a sheet two metres away:
                           # far more than it takes (check_field), and all that `walk` needs
+
+
+class Mismeasured(ValueError):
+    """What was read off the rule cannot be right.  The pictures will do."""
 
 
 # ================================================================ THE CORNERS
@@ -111,10 +135,12 @@ def where(obj, corners, q):
 class Adjustment:
     """Everything the pictures say, at once: two lenses, the right camera's
     pose against the left's, each corner's place on the board, and for every
-    view where the board was and how it crept while the picture was read out.
-    Levenberg-Marquardt on the normal equations, and again without the corners
-    that turn out to be wrong."""
+    view where the board was and how it went on moving while the picture was
+    read out.  Levenberg-Marquardt on the normal equations, and again without
+    the corners that turn out to be wrong."""
     LENS, PAIR = 18, 24                                           # the lenses end here, and the pair's pose here
+    VIEW = 15                                                     # numbers a view: the board's turn and place when it was half read out, how both
+                                                                  # were changing, and three ways it was bent more than usual
 
     def __init__(self, views, obj, lenses, pair, H):
         """views: [(corners in the left picture, in the right one)], either
@@ -122,74 +148,81 @@ class Adjustment:
         X_right = R X_left + T."""
         self.H, self.obj, self.views = H, obj - obj.mean(0), views
         self.seen = [(i, s) for i, v in enumerate(views) for s in (0, 1) if v[s] is not None]
+        a, b = self.obj[:, :2].T / np.abs(self.obj[:, 0]).max()
+        one = np.stack([np.ones_like(a), a, b], 1)                # a bend is what is left of a parabola when it has been laid flat
+        self.ways = np.stack([w - one @ np.linalg.lstsq(one, w, rcond=None)[0] for w in (a * a, a * b, b * b)], 1)
         R, T = pair
         poses = []
         for v in views:
-            s = 0 if v[0] is not None else 1
-            r, t = where(self.obj, v[s], lenses[s])
-            if s:                                                 # only the right one sees it: said in the left one's frame all the same
-                r, t = rvec(R.T @ rodrigues(r)), R.T @ (t - T)
-            poses.append(np.concatenate([r, t]))
+            s = 0 if v[0] is not None else 1                      # in the frame of the one that sees it, the left one's if both do
+            poses.append(np.concatenate([*where(self.obj, v[s], lenses[s]), np.zeros(9)]))
         n = 3 * len(obj)
         self.POSES = self.PAIR + n
-        self.CREEP = self.POSES + 6 * len(views)
-        self.x0 = np.concatenate([*lenses, rvec(R), T, np.zeros(n), *poses, np.zeros(2 * len(self.seen))])
-        s = np.full(len(self.x0), np.inf)                         # 1 sigma of what is known beforehand
-        s[:self.PAIR] = np.r_[np.tile(np.r_[np.full(4, self.x0[0]), 1, 1, 0.1, 0.1, 1], 2), 1, 1, 1, 10, 10, 10]       # next to nothing
-        s[self.PAIR:self.POSES] = np.tile([PRINT_M, PRINT_M, BOW_M], len(obj))
-        s[self.POSES:self.CREEP] = 1e3
-        s[self.CREEP:] = CREEP_PX
-        self.known = 1.0 / s ** 2
+        self.x0 = np.concatenate([*lenses, rvec(R), T, np.zeros(n), *poses])
+        f = self.x0[0]
+        sigma = [*[f, f, f, f, 1, 1, 0.1, 0.1, 1] * 2, 1, 1, 1, 10, 10, 10,                   # of what is known beforehand.  Next to nothing;
+                 *[PRINT_M, PRINT_M, BOW_M] * len(obj), *([1e3] * 6 + [HAND_RAD] * 3 + [HAND_M] * 3 + [GIVE_M] * 3) * len(views)]      # what a sheet and a hand can do
+        self.known = np.diag(1.0 / np.array(sigma) ** 2)
+        for k in (0, 9):                                          # and that pixels are square
+            self.known[k:k + 2, k:k + 2] += np.array([[1, -1], [-1, 1]]) / (PIXELS * f) ** 2
         self.good = np.ones((len(self.seen), len(obj)), bool)     # the corners believed, picture by picture
+        self.noise, self.hand, self.give = CORNER_PX, HAND_M, GIVE_M          # 1 sigma, as believed so far: px, of a corner; m, of how far the board
+                                                                  # went, each way, in a read-out; m, of how much it bent from view to view
 
     def misses(self, x):
         """For each picture: (what it moves, the corners' misses px (2N,), their
         derivatives)."""
-        X = self.obj + x[self.PAIR:self.POSES].reshape(-1, 3)
-        N = len(X)
-        for j, (i, s) in enumerate(self.seen):
-            p = self.POSES + 6 * i
-            pose = r, t = x[p:p + 3], x[p + 3:p + 6]
-            if s:
-                r, t, *D = cv2.composeRT(r, t, x[self.LENS:self.LENS + 3], x[self.LENS + 3:self.PAIR])
-                D = np.block([[D[0], D[1], D[2], D[3]], [D[4], D[5], D[6], D[7]]])
+        flat = self.obj + x[self.PAIR:self.POSES].reshape(-1, 3)
+        N, k = len(flat), np.arange(len(flat))
+        for i, s in self.seen:
+            p = self.POSES + self.VIEW * i
+            r, t, turn, go, bend = x[p:p + self.VIEW].reshape(5, 3)
+            R, dR = cv2.Rodrigues(r)
+            X = flat.copy()
+            X[:, 2] += self.ways @ bend
+            when = (self.views[i][s][:, 1] / self.H - 0.5)[:, None, None]            # of a read-out, that each corner's line was read
+            on = np.eye(3) + when * skew(turn)
+            Y = X @ R.T
+            at = (on @ Y[:, :, None])[..., 0] + t + when[:, 0] * go
+            both = s and self.views[i][0] is not None
+            pair = (x[self.LENS:self.LENS + 3], x[self.LENS + 3:self.PAIR]) if both else (np.zeros(3), np.zeros(3))
             q = x[9 * s:9 * s + 9]
-            at, J = cv2.projectPoints(X.reshape(-1, 1, 3), r, t, matrix(q), q[4:])
-            by_pose, by_lens = J[:, :6], J[:, 6:15]
-            by_board = np.zeros((2 * N, 3 * N))
-            k = np.arange(N)
-            dX = J[:, 3:6].reshape(N, 2, 3) @ cv2.Rodrigues(np.asarray(r))[0]
-            for a in range(2):
-                for b in range(3):
-                    by_board[2 * k + a, 3 * k + b] = dX[:, a, b]
-            c = self.CREEP + 2 * j
-            down = self.views[i][s][:, 1] / self.H - 0.5
-            by_creep = np.zeros((2 * N, 2))
-            by_creep[0::2, 0] = by_creep[1::2, 1] = down
-            parts = [(9 * s, by_lens), (p, by_pose @ D[:, :6] if s else by_pose), (self.PAIR, by_board), (c, by_creep)]
-            if s:
-                parts.append((self.LENS, by_pose @ D[:, 6:]))
-            miss = at.reshape(-1, 2) + down[:, None] * x[c:c + 2] - self.views[i][s]
-            yield np.concatenate([np.arange(a, a + J.shape[1]) for a, J in parts]), miss, np.concatenate([J for _, J in parts], 1)
+            px, J = cv2.projectPoints(at.reshape(-1, 1, 3), *pair, matrix(q), q[4:])
+            J = J.reshape(N, 2, 15)
+            by_at = J[:, :, 3:6] @ rodrigues(pair[0])
+            by_turn = on @ np.moveaxis(X @ dR.reshape(3, 3, 3).transpose(0, 2, 1), 0, -1)
+            by_go = when * by_at
+            by_board, by_x = np.zeros((N, 2, N, 3)), by_at @ on @ R
+            by_board[k, :, k] = by_x
+            Y = np.cross(np.eye(3)[None], Y[:, None])                                # column j is axis j x Y, row by row
+            parts = [(9 * s, J[:, :, 6:]), (self.PAIR, by_board.reshape(N, 2, -1)),
+                     (p, np.concatenate([by_at @ by_turn, by_at, by_go @ Y.transpose(0, 2, 1), by_go, by_x[:, :, 2:] * self.ways[:, None]], 2))]
+            if both:
+                parts.append((self.LENS, J[:, :, :6]))
+            yield (np.concatenate([np.arange(a, a + D.shape[2]) for a, D in parts]), px.reshape(-1, 2) - self.views[i][s],
+                   np.concatenate([D for _, D in parts], 2).reshape(2 * N, -1))
 
     def normal(self, x):
-        A, g, cost = np.diag(self.known), self.known * (x - self.x0), float(self.known @ (x - self.x0) ** 2)
+        d = x - self.x0
+        A, g = self.known.copy(), self.known @ d
+        cost = float(d @ g)
         for good, (i, miss, J) in zip(self.good, self.misses(x)):
-            miss, J = miss[good].ravel() / CORNER_PX, J[np.repeat(good, 2)] / CORNER_PX
+            miss, J = miss[good].ravel() / self.noise, J[np.repeat(good, 2)] / self.noise
             A[np.ix_(i, i)] += J.T @ J
             g[i] += J.T @ miss
             cost += float(miss @ miss)
         return A, g, cost
 
-    def descend(self, x, iters=100):
-        damp = 1e-3
+    def descend(self, x, enough, iters=100):
+        """Down to where a step gains less than that part of what is left."""
+        damp = 1e-5
         A, g, cost = self.normal(x)
         for _ in range(iters):
             u = 1.0 / np.sqrt(np.diag(A))                         # metres, radians and pixels: each in units of its own certainty
             step = -u * np.linalg.solve(A * np.outer(u, u) + damp * np.eye(len(x)), u * g)
             new = self.normal(x + step)
             if new[2] < cost:
-                done = cost - new[2] < 1e-6 * cost
+                done = cost - new[2] < enough * cost
                 x, (A, g, cost), damp = x + step, new, damp / 10
                 if done:
                     break
@@ -199,26 +232,39 @@ class Adjustment:
                 damp *= 10
         return x, A
 
-    def solve(self):
-        x = self.x0
-        while True:
-            x, A = self.descend(x)
+    def solve(self, rounds=30):
+        """Until every corner believed is one of the rest's kind, and corners,
+        hands and board are taken to be as steady as makes what was seen
+        likeliest (MacKay 1992): the size of what was left over, or of the
+        motions, over how many of them there was anything to be seen of."""
+        at = np.arange(self.POSES, len(self.x0)).reshape(-1, self.VIEW)
+        x, kinds, enough = self.x0, {"hand": (at[:, 6:12].ravel(), HAND_M), "give": (at[:, 12:].ravel(), GIVE_M)}, 0.1
+        for _ in range(rounds):
+            x, A = self.descend(x, enough)
+            u = 1.0 / np.sqrt(np.diag(A))
+            cov = np.linalg.inv(A * np.outer(u, u)) * np.outer(u, u)
             miss = np.stack([m for _, m, _ in self.misses(x)])
             out = np.hypot(miss[..., 0], miss[..., 1])
             limit = WRONG * max(CORNER_PX, np.median(out[self.good]) / 1.18)      # 1.18 sigma is the median of a miss in two directions
             wrong = self.good & (out > max(limit, out[self.good].max() / 2))              # the worst first: they drag others along
-            if not wrong.any():
-                break
-            self.good &= ~wrong
-            self.good[self.good.mean(1) < 0.5] = False                    # by then it is the picture that is wrong
-        u = 1.0 / np.sqrt(np.diag(A))
-        cov = np.linalg.inv(A * np.outer(u, u)) * np.outer(u, u)
-        miss = miss[self.good]
-        # as many of the numbers as the corners themselves decide, the rest being what was known beforehand
-        left = miss.size - len(x) + float(np.diag(cov) @ self.known)
-        self.x = x
-        self.noise = float(np.sqrt((miss ** 2).sum() / left))             # px, 1 sigma of a corner
-        self.cov = cov * max(1.0, self.noise / CORNER_PX) ** 2
+            if wrong.any():
+                self.good &= ~wrong
+                self.good[self.good.mean(1) < 0.5] = False                # by then it is the picture that is wrong
+                continue
+            told = 1 - (cov * self.known).sum(1)                         # how much of each number the corners say, the rest was known beforehand
+            self.fit = float(np.sqrt((out[self.good] ** 2).sum() / (2 * self.good.sum() - told.sum())))
+            new = dict(noise=max(CORNER_PX, self.fit))
+            for name, (i, most) in kinds.items():
+                k = np.sqrt((self.known[i, i] * x[i] ** 2).sum() / max(1.0, told[i].sum()))
+                new[name] = min(max(k * getattr(self, name), most / 30), most)
+            if sum(abs(np.log(v / getattr(self, name))) for name, v in new.items()) < 0.1:
+                if enough < 1e-3:
+                    break
+                enough = 1e-6                                 # all but there: now properly
+            for name, (i, _) in kinds.items():
+                self.known[i, i] *= (getattr(self, name) / new[name]) ** 2
+            self.__dict__.update(new)
+        self.x, self.cov = x, cov
         return self
 
     def proud(self):
@@ -226,6 +272,14 @@ class Adjustment:
         X = self.obj + self.x[self.PAIR:self.POSES].reshape(-1, 3)
         z = np.linalg.svd(X - X.mean(0))[2][2] @ (X - X.mean(0)).T
         return float(np.ptp(z))
+
+    def apart(self):
+        """m between the lenses going by the size of the squares, and its 1
+        sigma."""
+        T = self.x[self.LENS + 3:self.PAIR]
+        b = np.linalg.norm(T)
+        C = self.cov[self.LENS + 3:self.PAIR, self.LENS + 3:self.PAIR]
+        return float(b), float(np.sqrt(T @ C @ T) / b)
 
     def unsure(self, s, size):
         """px, 1 sigma, rms over the picture: what may still be wrong with a
@@ -311,16 +365,21 @@ def from_corners(seen, size, board, square, baseline=None, name="stereo", say=la
     out = [a.unsure(s, size) for s in (0, 1)]
     for s, side in enumerate("LR"):
         say("%s: focal length %.1f px, the lens known to %.2f px over the picture" % (side, a.x[9 * s], out[s]))
-    say("corners fit to %.2f px, %d of %d left out; the board is %.1f mm from flat" % (a.noise, (~a.good).sum(), a.good.size, 1e3 * a.proud()))
+    say("corners fit to %.2f px, %d of %d left out; the board is %.1f mm from flat, give or take %.1f from view to view" % (
+        a.fit, (~a.good).sum(), a.good.size, 1e3 * a.proud(), 1e3 * a.give))
     rig = as_rig(a, size, baseline, name)
     if rig.bench_b[0] <= 0:
         raise ValueError("the right camera comes out on the left: the two are plugged in the other way round")
     say("right camera %.4f m from the left, from %d pairs" % (rig.B, sum(v[0] is not None and v[1] is not None for v in a.views)))
     if max(out) > ENOUGH_PX:
         raise ValueError("the %s lens is only known to %.2f px and %.1f is needed.  The corners fit to %.2f px: %s" % (
-            ("left", "right")[int(np.argmax(out))], max(out), ENOUGH_PX, a.noise,
-            "take more pictures of the board, closer, leaning more and further into the corners" if a.noise < 2 * CORNER_PX else
-            "the board bends or moves, or the light is poor.  Stick it to something stiff and let it rest on something"))
+            ("left", "right")[int(np.argmax(out))], max(out), ENOUGH_PX, a.fit,
+            "take more pictures of the board, closer, leaning more and further into the corners" if a.fit < 2 * CORNER_PX else
+            "they are hard to read.  It wants better light, and a board that stays about flat"))
+    own, sure = a.apart()
+    if baseline and abs(own / baseline - 1) > TRUST * np.linalg.norm([sure / own, RULE_M / baseline, RULE_M / (5 * square), PRINT_M / (5 * square)]):
+        raise Mismeasured("the rule says %.0f mm between the lenses, and the board, if its squares are %.4g mm, says %.0f.  Measure both again; the pictures are good" % (
+            1e3 * baseline, 1e3 * square, 1e3 * own))
     return rig
 
 

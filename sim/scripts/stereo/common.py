@@ -55,16 +55,17 @@ BASELINE = 0.95
 def lens(rng, blur=0.0):
     """One module as it comes: no two alike."""
     fx = F * (1 + rng.normal(0, 0.01))
-    return Lens(W, H, fx, fx * (1 + rng.normal(0, 1e-3)), W / 2 + rng.normal(0, 12), H / 2 + rng.normal(0, 12),
+    return Lens(W, H, fx, fx * (1 + rng.normal(0, bench.PIXELS)), W / 2 + rng.normal(0, 12), H / 2 + rng.normal(0, 12),
                 DISTORTION["k1"] + rng.normal(0, 0.01), DISTORTION["k2"] + rng.normal(0, 0.02), DISTORTION["k3"],
                 rng.normal(0, 4e-4), rng.normal(0, 4e-4))
 
 
-def camera(seed, how=drift.Drift()):
+def camera(seed, how=drift.Drift(), crooked=0.008):
     """(as it stands, as the bench left it): two modules glued on by hand,
-    then one draw of every movement drift.py allows."""
+    then one draw of every movement drift.py allows.  crooked: rad, 1 sigma of
+    how one faces against the other, each way."""
     rng = np.random.default_rng(seed)
-    bench = rigs.StereoRig(lens(rng), lens(rng), rodrigues(rng.normal(0, 0.008, 3)),
+    bench = rigs.StereoRig(lens(rng), lens(rng), rodrigues(rng.normal(0, crooked, 3)),
                            np.array([BASELINE, rng.normal(0, 0.002), rng.normal(0, 0.002)]))
     return drift.drifted(bench, how, rng), bench
 
@@ -83,23 +84,48 @@ def anyhow(rng, near):
     return np.array([x * z, y * z, z]), rodrigues([lean * np.cos(way), lean * np.sin(way), 0]) @ rodrigues([0, 0, rng.normal(0, 0.1)])
 
 
-def held_up(rig, rng, obj, corner_px=0.05, creep_px=0.0, most=2000):
+READOUT_S = 0.0239                   # a Camera Module 2 read out in twos, first line to last
+# How a board is held: leant on something, with the elbows in, at arm's length.  1 sigma each way: mm and degrees of swaying
+# at up to 2 Hz, mm and degrees of trembling at 8 to 12, and mm that its edges bend from one place to the next
+RESTED, FIRM, FREE = (0.1, 0.01, 0.0, 0.0, 0.1), (0.5, 0.1, 0.03, 0.005, 0.3), (2.0, 0.3, 0.08, 0.015, 1.0)
+
+
+def in_hands(obj, pos, turn, rng, how):
+    """Where the board's corners are at a time, s, as a function of it: its
+    middle meant to be at `pos` and turned by `turn`, held as `how` says."""
+    size = np.repeat([how[:2], how[2:4]], (8, 4), axis=0) * np.sqrt(2 / np.repeat([8, 4], (8, 4)))[:, None]      # eight sways and four tremors
+    a = np.repeat(size * [1e-3, np.pi / 180], 3, axis=1) * rng.rayleigh(np.sqrt(0.5), (12, 6))
+    f, at = np.concatenate([rng.uniform(0.1, 2, (8, 6)), rng.uniform(8, 12, (4, 6))]), rng.uniform(0, 2 * np.pi, (12, 6))
+    x, y = (obj[:, :2] / np.abs(obj[:, 0]).max()).T
+    bend = np.stack([x * x, x * y, y * y, 0.2 * x ** 3, 0.2 * x * x * y], 1) @ rng.normal(0, 1e-3 * how[4], 5)          # and not all of it as bench.py thinks
+    X = (obj + bend[:, None] * [0, 0, 1]) @ turn.T
+
+    def where(t):
+        off = (a * np.sin(2 * np.pi * f * t + at)).sum(0)
+        return X @ rodrigues(off[3:]).T + pos + off[:3]
+    return where
+
+
+def held_up(rig, rng, obj, corner_px=0.05, how=RESTED, most=2000):
     """The board waved about before the pair until guide.py has all it asks
-    for, corners and no pictures.  obj: `corners`.  Returns (the Guide, for
-    each it kept: (stage, middle, turn))."""
-    g, poses = guide.Guide("", SQUARE), []
-    g.size = W, H
-    for k in range(most):
+    for, corners and no pictures: someone holds it somewhere until a picture
+    is taken, or for four seconds, and tries another place.  obj: `corners`.
+    Returns (the Guide, for each it kept: (stage, middle, turn))."""
+    g, poses, now = guide.Guide("", SQUARE), [], 0.0
+    g.size, g.readout_s = (W, H), READOUT_S
+    for _ in range(most):
         stage = g.stage
         if stage is None:
             break
         pos, turn = anyhow(rng, stage != "both")
-        X = obj @ turn.T + pos
-        X = X + [BASELINE / 2, 0, 0] if stage == "both" else X @ rig.R + rig.b if stage == "R" else X
-        c = {s: q for s, q in as_seen(rig, X, rng, corner_px, creep_px).items() if stage in ("both", s)}
-        n = g.kept
-        for t in (0.0, 0.5):                                   # held still for two looks
-            g.judge(c, k + t)
+        board, n, now = in_hands(obj, pos, turn, rng, how), g.kept, now + 1.0
+        put = {"both": lambda X: X + [BASELINE / 2, 0, 0], "L": lambda X: X, "R": lambda X: X @ rig.R + rig.b}[stage]
+        for _ in range(12):
+            c = as_seen(rig, lambda t: put(board(now + t)), rng, corner_px)
+            g.judge({s: q for s, q in c.items() if stage in ("both", s)}, now)
+            if g.word != "moving":
+                break
+            now += 0.33
         if g.kept > n:
             poses.append((stage, pos, turn))
     return g, poses
@@ -158,18 +184,22 @@ def corners(bow=0.0, stretch=0.0, twist=0.0):
     return X
 
 
-def as_seen(rig, X, rng, corner_px=0.05, creep_px=0.0):
+def as_seen(rig, X, rng, corner_px=0.05):
     """{side: the corners in that camera's picture as cv2 counts pixels, or
-    None where they are not all in it}.  X: in the left camera's frame;
-    creep_px: 1 sigma of how far the board moves while it is read out."""
-    out = {}
-    for side, lens, Q in (("L", rig.left, X), ("R", rig.right, (X - rig.b) @ rig.R.T)):
-        out[side] = None
-        if (Q[:, 2] > 0.1).all():
-            p = np.stack(lens.pixel(Q[:, 0] / Q[:, 2], Q[:, 1] / Q[:, 2]), 1) - 0.5
-            if (p > 10).all() and (p < np.array([W, H]) - 10).all():
-                p = p + (p[:, 1:] / H - 0.5) * rng.normal(0, creep_px, 2) + rng.normal(0, corner_px, p.shape)
-                out[side] = p.astype(np.float32)
+    None where they are not all in it}.  X: in the left camera's frame, or a
+    function that gives that t seconds after the first line is read out."""
+    out, moves = {}, callable(X)
+    at = [X(k * READOUT_S / 2) for k in range(3)] if moves else [X]
+    for side, lens in (("L", rig.left), ("R", rig.right)):
+        out[side], p = None, []
+        for Q in at if side == "L" else [(Q - rig.b) @ rig.R.T for Q in at]:
+            if (Q[:, 2] > 0.1).all():
+                p.append(np.stack(lens.pixel(Q[:, 0] / Q[:, 2], Q[:, 1] / Q[:, 2]), 1) - 0.5)
+        if len(p) == len(at) and (p[0] > 10).all() and (p[0] < np.array([W, H]) - 10).all():
+            if moves:                                              # each corner when its line is read: a parabola through first, middle and last
+                w = p[0][:, 1:] / H
+                p[0] = p[0] * (1 - w) * (1 - 2 * w) + 4 * p[1] * w * (1 - w) + p[2] * w * (2 * w - 1)
+            out[side] = (p[0] + rng.normal(0, corner_px, p[0].shape)).astype(np.float32)
     return out
 
 

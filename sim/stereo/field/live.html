@@ -105,7 +105,7 @@ button.quiet { background: transparent; border-color: transparent; color: var(--
    <div id="bench" hidden>
     <form id="ask">
       <h1>First, show it the board</h1>
-      <p>Print <a href="board.pdf" target="_blank">this chessboard</a> on A3 at 100% and stick it to something stiff. It may be a little bent, as long as it stays that way.</p>
+      <p>Print <a href="board.pdf" target="_blank">this chessboard</a> on A3 at 100% and stick it to a piece of board or thick card. It need not be quite flat.</p>
       <label>One square <small>Lay a rule along five of them and divide.</small> <span class="field"><input id="square" inputmode="decimal" required> mm</span></label>
       <label>Between the lenses <small>From the middle of one to the middle of the other. Every range is only as right as this.</small>
         <span class="field"><input id="apart" inputmode="decimal" required> mm</span></label>
@@ -166,6 +166,7 @@ const beyond = (r) => r.m === undefined || r.s > 0.2 * r.m;
 const down = (m) => { const k = 10 ** (Math.floor(Math.log10(m)) - 1); return (Math.floor(m / k) * k).toLocaleString("en-IN", {maximumFractionDigits: 0}); };
 const metres = (r) => beyond(r) ? "over " + down(r.least) : r.m.toFixed(figures(r.s));
 const give = (r) => beyond(r) ? "" : "±" + Math.max(r.s, 0.01).toFixed(figures(r.s));
+const sentence = (q) => q && q[0].toUpperCase() + q.slice(1) + (/[.?]$/.test(q) ? "" : ".");
 
 function el(tag, name, text) {
   const e = document.createElement(tag);
@@ -239,6 +240,7 @@ const STEPS = {both: ["1 of 3: both cameras together", "Stand two metres off, wh
                L: ["2 of 3: the left camera", "Go within half a metre of the camera on your right"],
                R: ["3 of 3: the right camera", "Go within half a metre of the camera on your left"]};
 let kept = 0, got = -9e9, seen = -9e9, sound = null, told = {}, spoken = "";
+let blamed = "";           // what the last look had against the measures or the pictures
 
 function drawBench() {
   const W = canvas.clientWidth, H = canvas.clientHeight, b = now.bench, k = W / now.size[0];
@@ -265,9 +267,10 @@ function sayBench(b) {
   if ($("#ask").hidden === (b.state === "ask")) { $("#panel").scrollTop = 0; window.scrollTo(0, 0); }          // from one to the other
   $("#ask").hidden = b.state !== "ask"; $("#show").hidden = b.state === "ask";
   for (const e of document.querySelectorAll(".leave")) e.hidden = !b.back;
+  const why = b.state === "ask" && b.why || "";
+  if (why !== blamed) wrong(blamed = why);
   if (b.state === "ask") {
     if (!$("#square").value) $("#square").value = b.square;
-    if (b.why && !$("#wrong").textContent) $("#wrong").replaceChildren(note("!", b.why));
     return;
   }
   const t = performance.now();
@@ -276,7 +279,7 @@ function sayBench(b) {
   if (b.word !== "unseen" && b.word !== "far") seen = t;
   const [step, there] = STEPS[b.stage] || ["", ""];
   $("#step").textContent = step;
-  bid(!b.stage ? "That is all. Working it out" : t - got < 1000 ? "Got it" : b.asked !== b.stage || b.word === "far" || t - seen > 1000 ? there : b.word === "unseen" ? told.now || there
+  bid(!b.stage ? "That is all. Working it out" : t - got < 1000 ? "Got it" : b.word === "turned" ? "One camera is upside down. Mount both the same way up" : b.asked !== b.stage || b.word === "far" || t - seen > 1000 ? there : b.word === "unseen" ? told.now || there
     : b.word === "moving" ? "Hold it still" : b.parts.length ? "Move it to where the picture is dark" : "Lean it like one of these", t);
   const key = b.stage + b.leans;
   if ($("#leans").dataset.key !== key) {
@@ -285,7 +288,7 @@ function sayBench(b) {
       class="${done ? "done" : ""}"><svg viewBox="0 0 48 36"><polygon points="${shape}"/></svg></div>`; }).join("");
   }
   const hint = b.why || (b.stage === "both" ? "Lean it each of these four ways." : "Take it to every part of the picture, and lean it each of these four ways.")
-    + " It takes each picture by itself, once the board is still: rest it on something. Keep your fingers on its white edge. " + b.kept + " so far.";
+    + " It takes each picture by itself while you hold the board steady. Keep your fingers on its white edge. " + b.kept + " so far.";
   if ($("#hint").textContent !== hint) $("#hint").textContent = hint;
 }
 
@@ -310,15 +313,16 @@ function beep(tones) {
 }
 
 const number = (e) => e.value.trim() === "" ? null : Number(e.value.replace(",", "."));
+const wrong = (why) => $("#wrong").replaceChildren(...(why ? [note("!", sentence(why))] : []));
 $("#ask").onsubmit = async (e) => {
   e.preventDefault();
   try { sound = sound || new AudioContext(); sound.resume(); } catch {}                       // only a finger may start one
   const square = number($("#square")), apart = number($("#apart"));
-  if (!(square > 0 && apart > 0)) return $("#wrong").replaceChildren(note("!", "Give both as plain numbers, in millimetres."));
+  if (!(square > 0 && apart > 0)) return wrong("Give both as plain numbers, in millimetres.");
   let why = "The camera does not answer";
   try { why = await post("bench", {square, apart}); } catch {}
-  $("#wrong").replaceChildren(...(why ? [note("!", why)] : []));
-  kept = 0; spoken = "";
+  wrong(why);
+  if (!why) { kept = 0; spoken = blamed = ""; }
 };
 $("#again").onclick = () => post("bench");
 for (const e of document.querySelectorAll(".leave")) e.onclick = () => post("bench", {leave: true});
@@ -359,15 +363,15 @@ function note(mark, text) {
 let notes = "";
 function sayState(s) {
   const out = [], w = s.walk;
-  if (s.trouble) out.push(note("!", s.trouble));
+  if (s.trouble) out.push(note("!", sentence(s.trouble)));
   if (w.state === "asked" || w.state === "walking") {
     const e = el("div"), p = el("progress");
     p.max = w.of; p.value = w.taken;
     e.append(el("span", "", w.taken ? "Keep walking: " + w.taken + " of " + w.of + " taken" : "Start walking"), p);
     out.push(e);
   } else if (w.state === "working") out.push(note("…", "You can stop. Working the calibration out; the picture goes on with the old one meanwhile."));
-  else if (w.state === "good") out.push(note("✓", "Recalibrated: " + w.why + "."));
-  else if (w.state === "refused") out.push(note("✕", "Kept the old calibration. " + w.why[0].toUpperCase() + w.why.slice(1) + "."));
+  else if (w.state === "good") out.push(note("✓", sentence("recalibrated: " + w.why)));
+  else if (w.state === "refused") out.push(note("✕", "Kept the old calibration. " + sentence(w.why)));
   if ((s.moved || s.rough) && !["asked", "walking", "working"].includes(w.state))
     out.push(note("!", s.rough ? "The board has it roughly right. Take it outside and recalibrate by walking, and far things come out several times better."
       : "The cameras have moved since they were calibrated, so the errors shown are larger. Recalibrate to put that right."));
@@ -497,7 +501,7 @@ async function watch() {
       asking = new AbortController();
       const s = await (await fetch("look?" + q, {signal: asking.signal})).json();
       if (!s.jpg) {                                        // no look yet, or none any more
-        if (view) sayState({...now, ...s}); else wait(s.trouble || "Waiting for the cameras");
+        if (view) sayState({...now, ...s}); else wait(sentence(s.trouble) || "Waiting for the cameras");
         await rest(1000);
         continue;
       }

@@ -7,7 +7,7 @@ const { chromium, devices } = require('playwright');
 
 (async () => {
   const [, , url, dir] = process.argv;
-  const got = { errors: [], said: [], spill: [] };
+  const got = { errors: [], said: [], spill: [], blamed: [] };
   const browser = await chromium.launch();
   const context = await browser.newContext({ ...devices['iPhone 13'] });
   const page = await context.newPage();
@@ -29,7 +29,7 @@ const { chromium, devices } = require('playwright');
   await page.fill('#apart', 'about a metre');
   await page.tap('#ask .main');
   got.refused = await page.innerText('#wrong');
-  await page.fill('#apart', '950');
+  await page.fill('#apart', '95');
   await page.tap('#ask .main');
 
   // every different thing it says, and a picture of the first of each in each of the three steps
@@ -45,6 +45,16 @@ const { chromium, devices } = require('playwright');
       await spill();
     }
     await page.waitForTimeout(40);
+  }
+  // it is back at the form, with why; and with why again, the second time
+  for (const mm of ['850', '950']) {
+    await page.waitForFunction((was) => { const e = document.querySelector('#wrong'); return e.offsetParent && e.textContent && e.textContent !== was; },
+      got.blamed.at(-1) || '', { timeout: 20000 });
+    got.blamed.push(await page.textContent('#wrong'));
+    await shot('board, back at the form ' + got.blamed.length);
+    await spill();
+    await page.fill('#apart', mm);
+    await page.tap('#ask .main');
   }
   await page.waitForSelector('#middle b', { timeout: 20000 });
   await page.waitForTimeout(500);

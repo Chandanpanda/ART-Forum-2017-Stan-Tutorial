@@ -2,7 +2,7 @@
 sim/stereo, and after one to what it stands on (sim/spine, truss/mount.py,
 batline/rig/lens.py).
 
-    python3 sim/scripts/stereo/check_all.py          # about nine minutes on four cores
+    python3 sim/scripts/stereo/check_all.py          # about ten minutes on four cores
     python3 sim/scripts/stereo/check_all.py -v       # and every line of each
 
 Cheapest first.  road_evidence.py, which tries the same code on real cameras

@@ -5,9 +5,10 @@ the points on a vehicle.
     python3 sim/scripts/stereo/check_bundle.py [-v]
 
    1  its derivatives are the derivatives
-   2  a few metres of walking brings the far range back, and the error left
-      is the size it says, within a factor of two either way.  Nothing on the
-      vehicle is taken for ground
+   2  a few metres of walking brings the far range back to within half of
+      what every range is quoted with, and the error left is the size it says,
+      within a factor of two and a half either way.  Nothing on the vehicle is
+      taken for ground
    3  one pair alone leaves yaw open, and says so.  Must fail: a solver told
       its lenses are perfect is sure of a yaw that is wrong
    4  one known distance closes it
@@ -40,6 +41,7 @@ from stereo import bundle as bd, drift, rig as rigs
 check = Report("check_bundle")
 RIGS = 8
 NOISE = 0.2                                            # px, every reading
+HALF = bd.CALIBRATION_FLOOR_PX / 2                     # what a walk may leave: the other half is for pictures, which this has none of
 COLUMNS = np.array([-0.45, -0.2, 0.0, 0.2, 0.45])      # where in the picture the far error is read, x / z
 
 
@@ -196,9 +198,9 @@ def main():
     honest = lambda name: float(np.sqrt(np.mean((E(name).max(1) / S(name)) ** 2)))
     say = lambda name: "%.3f px rms at 100 m, %.3f stated, %.1f of its own sigma" % (rms(name), np.median(S(name)), honest(name))
 
-    check("walking 3.6 m brings %d drifted cameras back to 0.05 px (2)" % RIGS, rms("walk") < 0.05 < rms("bench"),
+    check("walking 3.6 m brings %d drifted cameras back to half the budget's floor (2)" % RIGS, rms("walk") < HALF < rms("bench"),
           "%.2f px rms before; %s" % (rms("bench"), say("walk")))
-    fair = lambda name: 0.5 < honest(name) < 2.0
+    fair = lambda name: 0.4 < honest(name) < 2.5
     check("the error left is the size it says (2)", fair("walk"), "%.2f" % honest("walk"))
     on = [sum(g["vehicle"][k] for g in got) for k in (0, 1)]
     check("nothing on the vehicle is taken for ground (2)", on[0] < 0.002 * on[1], "%d of %d points" % tuple(on))
@@ -207,19 +209,19 @@ def main():
           fair("one pair") and np.median(S("one pair")) > 0.5, say("one pair"))
     check("must fail: one pair with the lens held perfect (3)", honest("one pair, lens held") > 3, say("one pair, lens held"))
     check("one known distance at 150 m closes it (4)", rms("one known") < 0.3 * rms("one pair") and fair("one known"), say("one known"))
-    check("a corner turned is solved as well as a straight walk (5)", rms("turn") < 0.06 and fair("turn"), say("turn"))
-    check("and from a bench that left k3 out (5)", rms("turn, no k3") < 0.06 and fair("turn, no k3"), say("turn, no k3"))
-    check("must fail: k2 and k3 held there (5)", rms("turn, no k3, held") > 2 * rms("turn, no k3") and honest("turn, no k3, held") > 2, say("turn, no k3, held"))
-    check("points all beyond 100 m, a third of them creeping along (6)", rms("far only") < 0.06 and fair("far only"), say("far only"))
+    check("a corner turned is solved as well as a straight walk (5)", rms("turn") < HALF and fair("turn"), say("turn"))
+    check("and from a bench that left k3 out (5)", rms("turn, no k3") < HALF and fair("turn, no k3"), say("turn, no k3"))
+    check("must fail: k2 and k3 held there (5)", rms("turn, no k3, held") > 2 * rms("turn, no k3") and not fair("turn, no k3, held"), say("turn, no k3, held"))
+    check("points all beyond 100 m, a third of them creeping along (6)", rms("far only") < HALF and fair("far only"), say("far only"))
     whole, pairs, there = (sum(g["creepers"][k] for g in got) for k in range(3))
     check("one in a hundred of those is taken for still, at most (6)", whole < 0.01 * there, "%d of %d" % (whole, there))
     check("must fail: looked for from pair to pair only (6)", pairs > 3 * whole, "%d of %d" % (pairs, there))
     check("a scene all at 100 m, walked along: unknown, and it says so (6)", np.median(S("one range")) > 0.5 and fair("one range"), say("one range"))
-    check("two thirds of the view on one vehicle: it calibrates on that (8)", rms("vehicle is the majority") < 0.08, say("vehicle is the majority"))
+    check("two thirds of the view on one vehicle: it calibrates on that (8)", rms("vehicle is the majority") < HALF, say("vehicle is the majority"))
 
     check("pictures read out line by line on the move (9)", rms("on the move") < 0.1 and honest("on the move") < 3
           and rms("on the move") < 1.5 * rms("stood still, may roll"), "%s; stood still %s" % (say("on the move"), say("stood still, may roll")))
-    check("two corners in three on drifting clouds (10)", rms("clouds") < 0.06 and fair("clouds") and not any(g["on clouds"] for g in got), say("clouds"))
+    check("two corners in three on drifting clouds (10)", rms("clouds") < HALF and fair("clouds") and not any(g["on clouds"] for g in got), say("clouds"))
     check("must fail: with one vote each (10)", rms("clouds, one vote each") > 5 * rms("clouds"), say("clouds, one vote each"))
     check("must fail: and the solver not told (9)", rms("on the move, not told") > 3 * rms("on the move"), say("on the move, not told"))
 

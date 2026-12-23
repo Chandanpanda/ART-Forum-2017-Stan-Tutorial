@@ -17,6 +17,10 @@ right one is told a picture later.  It is asked to be short: nothing
 downstream undoes motion blur.  That the shutter rolls does not matter,
 bundle.py knows.  Greyscale is the sensor's own Y plane: no colour, no
 sharpening asked for.
+
+A CAMERA THAT CAN FOCUS IS SET TO FAR AWAY, and left there: its calibration
+would move with it.  Left alone, a Camera Module 3 is focused a metre off
+(libcamera's imx708.json), and a point 100 m away is a disc nine pixels wide.
 """
 import time
 
@@ -40,25 +44,38 @@ class Cameras:
     def __init__(self, left=0, right=1, size=None, settle_s=2.0, hold=True, shrink=1):
         """size: px, (across, down); without it the sensor's own, divided by
         `shrink`."""
-        from picamera2 import Picamera2
+        try:
+            from picamera2 import Picamera2
+        except ImportError:
+            raise RuntimeError("Picamera2 is not here.  On a Raspberry Pi, sudo apt install python3-picamera2 brings it")
         info = Picamera2.global_camera_info()
         if len(info) < 2:
-            raise RuntimeError("%d camera(s) found; two are needed" % len(info))
+            raise RuntimeError("%d of the two cameras found.  Switch it off and look at both ends of both cables" % len(info))
         self.sensor, self.hold, self.numbers = info[left]["Model"], hold, (left, right)
         if info[right]["Model"] != self.sensor:
             # Camera Module 2 changed from the IMX219 to the IMX355 in November 2026
             raise RuntimeError("the two cameras are different: %s and %s.  A pair has to be two of the same"
                                % (self.sensor, info[right]["Model"]))
+        self.cams = []
+        try:
+            for k in (left, right):
+                self.cams.append(Picamera2(k))
+            self.start(size, settle_s, shrink)
+        except Exception:
+            self.close()                                          # or they are taken when it is tried again
+            raise
+
+    def start(self, size, settle_s, shrink):
         from libcamera import controls
-        self.cams = [Picamera2(k) for k in (left, right)]
         self.size = tuple(size or (n // shrink for n in self.cams[0].sensor_resolution))
         if any("SyncMode" not in c.camera_controls for c in self.cams):
             raise RuntimeError("this libcamera cannot keep two cameras in step: update Raspberry Pi OS")
         role = controls.rpi.SyncModeEnum
+        far = {"AfMode": controls.AfModeEnum.Manual, "LensPosition": 0.0} if "LensPosition" in self.cams[0].camera_controls else {}
         for c, mode in zip(self.cams, (role.Server, role.Client)):
             c.configure(c.create_still_configuration(main={"size": self.size, "format": "YUV420"}, buffer_count=4, controls={
                 "Sharpness": 0.0, "NoiseReductionMode": 0, "FrameRate": FPS, "SyncMode": mode,
-                "AeExposureMode": controls.AeExposureModeEnum.Short}))
+                "AeExposureMode": controls.AeExposureModeEnum.Short, **far}))
         self.readout_us = self.cams[0].camera_controls["FrameDurationLimits"][0]       # of the mode it is now in, whose lines take that long
         for c in reversed(self.cams):                             # the one that follows has to be listening
             c.start()
@@ -67,7 +84,7 @@ class Cameras:
         time.sleep(settle_s)
         m = self.cams[0].capture_metadata()
         self.exposure = {"ExposureTime": m["ExposureTime"], "AnalogueGain": m["AnalogueGain"], "AeEnable": False}
-        for c in self.cams[0 if hold else 1:]:
+        for c in self.cams[0 if self.hold else 1:]:
             c.set_controls(self.exposure)
         time.sleep(0.5)
 
@@ -107,7 +124,7 @@ class Cameras:
 
     def close(self):
         for c in self.cams:
-            c.stop()
+            c.close()
 
 
 def take(folder, count, every_s=None, left=0, right=1, size=None, say=print):

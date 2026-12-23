@@ -10,7 +10,7 @@ light keeps its calibration, so it has to be able to find it again by
 itself, outdoors, in the hands of someone who has never calibrated anything.**
 
 ```
-python3 sim/scripts/stereo/check_all.py         # every check, about nine minutes on four cores
+python3 sim/scripts/stereo/check_all.py         # every check, about ten minutes on four cores
 python3 sim/scripts/stereo/sweep_camera.py      # what to build, half a minute
 cd sim && python3 -m stereo.field --help        # what is run on the Raspberry Pi
 ```
@@ -105,8 +105,8 @@ Not vouching is worth having: one of the six it held back after 3 m would have
 been 2.6 px out.
 
 Five steps with three rendered Module 2 pairs, each put together by hand,
-calibrated on a chessboard and moved since: from 5.1, 3.6 and 1.3 px to
-between 0.01 and 0.05 without stopping, 0.03 and 0.06 standing still.
+calibrated on a chessboard and moved since: from 4.8, 2.4 and 1.1 px to
+between 0.02 and 0.07, standing still for each pair or not.
 
 `CALIBRATION_FLOOR_PX` = 0.15 is what every error above is quoted with. The
 solver's own sigma is the noise's alone and is a quarter to a half of the
@@ -118,41 +118,49 @@ Walking mends where the cameras point. A lens it takes nearly on trust, so a
 new pair is shown a printed chessboard first. `live` starts with that when it
 finds no calibration: it gives out the page to print, asks for two measures off
 a steel rule, and then the phone shows and says aloud what to do next. It takes
-each picture by itself, once the board is still and shows it something new, sees
-for itself which camera is the left one, and after about twenty pictures goes on
-to the ranges. `bench` works out the same from a folder of pictures.
+each picture by itself when the board shows it something new and is not on its
+way somewhere, and sees for itself which camera is the left one, whether one is
+upside down and whether the rule was misread. After about twenty pictures it goes
+on to the ranges, or after about forty with the board held at arm's length, which
+is five minutes. `bench` works out the same from a folder of pictures.
 
 **The board is not what was printed.** The usual way takes it for flat, and a
 sheet that stands one millimetre proud in the middle, which nobody sees, then
-puts the lenses 8 px out. So the board's own shape is solved along with them. 24
-simulated pairs, each with a board of its own, up to 3.9 mm from flat, twisted,
-and printed up to 0.3% too long or too short:
+puts the lenses 8 px out. So the board's own shape is solved along with them. 16
+simulated pairs, taped on up to ten degrees crooked, each with a board of its own,
+up to 3.9 mm from flat, twisted, and printed up to 0.3% too long or too short:
 
 | px, typical and worst | taken for flat | its shape solved |
 |---|---|---|
-| the worse of the two lenses, over the picture | 13.2, 27.6 | **0.25, 0.86** |
-| what is left at 100 m after walking | 0.55, 29.7 | **0.03, 0.10** |
+| the worse of the two lenses, over the picture | 13.7, 26.5 | **0.37, 1.24** |
+| what is left at 100 m after walking | 0.10, 55 | **0.03, 0.08** |
 
-On photographs of a real board, the 13 pairs that come with OpenCV, corners the
-sum had not been shown are missed by 0.086 px instead of 0.130. The board comes
-out half a millimetre from flat, and of the same shape from either half of the
-pictures.
+**Nobody can hold it still, and card gives.** At arm's length a board sways by a
+few millimetres and trembles, while the camera reads its picture out line after
+line; and held by its other edge it is bent another way. So how it was moving and
+how it was bent are solved for as well, view by view. Eight more pairs, shown the
+board like that: 0.39 px typical and 1.54 worst, 0.05 and 0.12 after walking.
 
-**It says when it has not seen enough.** Where the adjustment knew a lens to half
-a pixel over the picture, all of 50 walks ended under 0.15 px. Where it knew less,
-16 of 40 did not, and the walk vouched for every one of those. So the guide goes
-round again until both lenses are known to that.
+On photographs of a real board, the 13 pairs that come with OpenCV, a fifth of
+the corners was held back. They are missed by 0.092 px, and by 0.146 if the board
+is taken for flat and still. It comes out half a millimetre from flat, and of the
+same shape from either half of the pictures.
+
+**It says when it has not seen enough.** Where the adjustment knew both lenses to
+0.7 px over the picture, 209 of 210 walks ended under 0.15 px and the other one at
+0.158. Where it knew less, 6 of 110 did not. So the guide goes round again until
+both are known to that.
 
 ## Live, as you point it
 
 ```
+sudo apt install python3-picamera2 python3-opencv       # on the Pi, once
 cd sim && python3 -m stereo.field live                  # on the Pi
 cd sim && python3 -m stereo.field live --from FOLDER    # pairs taken before, on any computer
 ```
 
-It prints an address to open on a phone. Where there is no Wi-Fi, let the phone
-be the hotspot and the Pi join it. The page has the picture with ranges on it,
-the range of whatever is under the cross with the error it states, and up to
+It prints an address to open on a phone. The page has the picture with ranges on
+it, the range of whatever is under the cross with the error it states, and up to
 six things pinned and followed, each with how far it is from the one before.
 Closer is up to eight times, cut from the full-size picture. Walking five steps
 is a button on it.
@@ -170,6 +178,44 @@ been timed on a Pi, or run with real cameras.**
 | a road, where the lidar's points lie smooth | 86% | 90% are what the lidar has at that very point, 3% are nothing it has near |
 
 The road is 600 places on ten of the drives above.
+
+**By itself, and where there is no Wi-Fi.** Once, on the Pi, in `sim`:
+
+```
+sudo tee /etc/systemd/system/camera.service > /dev/null <<EOF
+[Unit]
+Description=Stereo camera
+
+[Service]
+User=$USER
+WorkingDirectory=$PWD
+ExecStart=/usr/bin/python3 -m stereo.field live
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl enable --now camera
+
+sudo nmcli connection add type wifi ifname wlan0 con-name camera ssid camera mode ap wifi.band bg \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.pmf disable \
+    wifi-sec.psk "eight letters or more" ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled \
+    autoconnect yes connection.autoconnect-priority -1
+```
+
+From then on it is there whenever it has power. If it finds no Wi-Fi it knows as
+it starts, it makes one of its own, called `camera`: join that with the phone and
+open `http://10.42.0.1:8000`. The phone will say that this Wi-Fi has no internet.
+Stay on it, and turn mobile data off if the page does not come. What is wrong with
+the cameras, a loose cable say, is said on the page. `sudo systemctl stop camera`
+gives them back to the other commands.
+
+`pmf disable` keeps it to WPA2. NetworkManager offers WPA3 as well unless told not
+to, and some iPhones then do not join. A Pi that has never been on a Wi-Fi has its
+radio off until `raspi-config` has been told the country. `systemd-analyze verify`
+and `nmcli --offline` have nothing against the two commands, but they have not been
+run on a Pi.
 
 **It says when the cameras have moved.** A nod and a roll show up and down in
 the picture, where nothing else can. A turn sideways is the one that spoils the
@@ -211,6 +257,17 @@ Each of these passed something before it failed something better:
   to match. From hand height 100 m off, that was 119 m read as 89.
 - **A chessboard a millimetre from flat put the lenses 8 px out**, and no walk
   mends a lens. It had passed every check, because every rendered board was flat.
+- **The guide would have asked to hold the board still for ever.** It had been
+  rehearsed with boards that hung in the air. At arm's length nobody of four was
+  done after 3,000 looks. And a board that gave by half a millimetre from one view to
+  the next was refused eleven times in twelve.
+- **The walk vouched for lenses it cannot mend.** It has no number for how tall a
+  pixel is. With that left free on the bench, 15 walks of 48 ended over 0.15 px and 14
+  of those were called good. A sinking board and tall pixels look alike to a rolling
+  shutter, so pixels are held square, which on real photographs they are to 0.04%.
+- **A Camera Module 3 left alone is focused a metre off**, and a point 100 m away is
+  then a disc nine pixels wide. Found in libcamera's source, before anyone had
+  pointed one anywhere.
 - **A finger on the board's edge** did not stop it being found, one time in four. The
   corners under it were guessed, up to 20 px out. The ones that far from what all the
   others say are left out now.
@@ -246,7 +303,9 @@ Each of these passed something before it failed something better:
 One stiff bar of any kind, two of the same camera, an afternoon. Both runs of
 Camera Module 2 are in the shops at once until about January 2027, with
 different sensors (IMX219 and IMX355, Raspberry Pi's PCN 62): **a pair must be
-two of the same**, and `stereo.field capture` refuses a mixed one.
+two of the same**, and a mixed one is refused. Two Camera Module 3 will do for
+this too. They are set to far away and left there; the camera to build has no
+motor on its lens that could move it.
 
 1. `python3 -m stereo.field live`, and do what the phone says: the board first,
    then outside and five steps, then a finger on something 50 to 100 m away whose

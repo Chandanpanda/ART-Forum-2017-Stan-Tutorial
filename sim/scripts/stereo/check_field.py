@@ -102,12 +102,12 @@ def main():
     # 1 ----------------------------------------------------------------- bench
     said = []
     got = bench.calibrate(pairs.load(at("board")), BOARD, SQUARE, np.linalg.norm(built.bench_b), say=said.append)
-    keep, bench.BOW_M, bench.PRINT_M = (bench.BOW_M, bench.PRINT_M), 1e-7, 1e-7
+    keep, bench.BOW_M, bench.PRINT_M, bench.GIVE_M = (bench.BOW_M, bench.PRINT_M, bench.GIVE_M), 1e-7, 1e-7, 1e-9
     flat = {}
     for s in "LR":
         flat[s] = [bench.find_board(p.read()["LR".index(s)], BOARD) for p in pairs.load(at("board"))]
     flat = bench.as_rig(bench.adjusted(flat, built.size, BOARD, SQUARE), built.size)
-    bench.BOW_M, bench.PRINT_M = keep
+    bench.BOW_M, bench.PRINT_M, bench.GIVE_M = keep
     e, f = ([lens_error(getattr(r, s), getattr(built, s)) for s in ("bench_left", "bench_right")] for r in (got, flat))
     check("bench: each lens within half a pixel over the picture (1)", max(e) < 0.5, "%s px, from %d pictures; %s" % (np.round(e, 2), n, "; ".join(said[-4:])))
     check("must fail: taking the board for flat (1)", min(f) > 5 * max(e), "%s px" % np.round(f, 2))

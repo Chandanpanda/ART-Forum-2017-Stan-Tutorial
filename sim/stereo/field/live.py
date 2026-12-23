@@ -25,6 +25,9 @@ decides whether the new calibration is taken up.
 
 IT LOOKS ONLY WHILE SOMEONE IS LOOKING.  Work is heat, and heat is what moves
 the calibration.
+
+THE PHONE MAY BE THE ONLY SCREEN THERE IS.  So the page is there before the
+cameras are, and what is wrong with them is said on it.
 """
 import base64
 import collections
@@ -49,6 +52,7 @@ from ..bundle import CALIBRATION_FLOOR_PX
 from ..match import MATCH_PX
 from ..quick import Look, Quick, Reading, metres
 from . import board, guide, pairs, tasks
+from .bench import Mismeasured
 from .guide import Guide
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -139,15 +143,18 @@ class Live:
     and what is being followed.  `run` goes round in a thread of its own;
     everything else is asked by the browsers' threads."""
 
-    def __init__(self, rig_path, source, out=None, nearest=tasks.NEAREST, steps=STEPS, step_s=STEP_S):
+    def __init__(self, rig_path, source, out=None, nearest=tasks.NEAREST, steps=STEPS, step_s=STEP_S, print=lambda s: None):
+        """source: Cameras or a Folder, or what gives one when it is called,
+        which is then tried until it does; print: where trouble is told too."""
         self.rig_path, self.out = os.path.abspath(rig_path), os.path.abspath(out or rig_path)
-        self.source, self.nearest, self.steps, self.step_s = source, nearest, steps, step_s
+        self.source, self.nearest, self.steps, self.step_s, self.print = source, nearest, steps, step_s, print
         self.quick, self.trouble, self.stopped = None, "", False
         self.kept, self.ids = collections.deque(maxlen=KEPT), itertools.count(1)
         self.pins, self.names = [], (chr(65 + k % 26) for k in itertools.count())
         self.when = collections.deque(maxlen=10)              # when the last looks went up
         self.walk = dict(state="none")
         self.bench, self.guide, self.apart = None if os.path.exists(rig_path) else dict(state="ask"), None, None
+        self.shown = None                                     # a guide that has all its pictures and was given measures that cannot be right
         self.new = threading.Condition()                      # held to change any of the above
         self.asked = time.monotonic()
 
@@ -160,6 +167,8 @@ class Live:
                     self.walk, self.walk_due = dict(state="walking", taken=0, of=self.steps), time.monotonic()
                     getattr(self.source, "rewind", lambda: None)()
             try:
+                if callable(self.source):
+                    self.source = self.source()
                 L, R, meta = self.source.pair()
                 if self.bench:
                     self.hold_up(L, R, meta)
@@ -168,7 +177,9 @@ class Live:
                     self.step(L, R, meta)
                 self.trouble = ""
             except Exception as e:                    # whatever it was, the next pair may well be all right
-                self.trouble = in_words(e)
+                if str(e) != self.trouble:
+                    self.trouble = in_words(e)
+                    self.print(self.trouble)
                 time.sleep(1.0)
             with self.new:
                 self.new.notify_all()
@@ -192,8 +203,8 @@ class Live:
         """One look while the board is asked for, and the calibration when it
         has been shown all round."""
         g, tell, found, now = self.guide, dict(self.bench or {}), {}, time.monotonic()
-        stage = g.stage if g else "both"
-        if g:
+        stage = g and g.stage or "both"
+        if g and g.stage:
             found = g.look(L, R, meta, now)
             if g.word == "swapped":
                 self.source.swap()
@@ -215,8 +226,9 @@ class Live:
         if g and not g.stage:
             try:
                 rigs.write(g.rig(self.apart), self.out)
-            except Exception as e:                    # its pictures are kept, for `bench` to be tried on; here it starts over
-                self.bench, self.guide = dict(state="ask", why=in_words(e)), None
+            except Exception as e:                    # its pictures are kept, for `bench` to be tried on; here it starts over, unless
+                self.bench, self.guide = dict(state="ask", why=in_words(e)), None                 # it was only the rule that was misread
+                self.shown = g if isinstance(e, Mismeasured) else None
                 return
             with self.new:
                 self.rig_path, self.quick, self.guide, self.bench, self.walk, self.pins = self.out, None, None, None, dict(state="none"), []
@@ -225,21 +237,23 @@ class Live:
         """square, apart: mm, off a rule.  Without them it asks; words come
         back when they cannot be right."""
         if square is None:
-            self.guide, self.bench = None, dict(state="ask")
+            self.guide, self.shown, self.bench = None, None, dict(state="ask")
             return ""
         if not 5 <= square <= 500:
             return "A square of %g mm?  It is 33 mm on A3." % square
         if apart is not None and not 20 <= apart <= 5000:
             return "The lenses %g mm apart?  Measure from the middle of one to the middle of the other." % apart
         self.apart = apart and apart / 1e3
-        self.guide = Guide(os.path.join(os.path.dirname(self.out), "boards", time.strftime("%Y%m%d-%H%M%S")), square / 1e3)
+        g = self.shown or Guide(os.path.join(os.path.dirname(self.out), "boards", time.strftime("%Y%m%d-%H%M%S")), square / 1e3)
+        g.measured(square / 1e3)
         self.bench = dict(state="showing")
+        self.guide, self.shown = g, None
         return ""
 
     def leave_bench(self):
         """Back to the ranges, if there is a calibration to have them by."""
         if os.path.exists(self.rig_path):
-            self.guide = self.bench = None
+            self.guide = self.shown = self.bench = None
 
     # ------------------------------------------------------- the ones that ask
     def newer(self, after, wait_s=10.0):
@@ -434,14 +448,13 @@ def serve(rig_path, folder, out, nearest, shrink, port, which, print=print):
         else:                                                 # read out in twos, unless told: all that small lenses resolve
             size = None
             shrink = shrink or 2
-        cams = Cameras(*(which or (rig.cameras if rig else (0, 1))), size=size, shrink=shrink, hold=False)
-        live = Live(rig_path, cams, out, nearest)
+        live = Live(rig_path, lambda: Cameras(*(which or (rig.cameras if rig else (0, 1))), size=size, shrink=shrink, hold=False), out, nearest, print=print)
     web = server(live, port)
     looking = threading.Thread(target=live.run, daemon=True)
-    looking.start()
     print("On a phone on the same Wi-Fi, open  %s\nAnyone on that Wi-Fi can.  Ctrl-C stops it." % "  or  ".join(addresses(port)))
     if rig is None:
         print("There is no calibration in %s yet, so it begins with that: have a chessboard printed (python3 -m stereo.field board board.pdf)" % rig_path)
+    looking.start()
     try:
         web.serve_forever()
     except KeyboardInterrupt:
@@ -449,5 +462,6 @@ def serve(rig_path, folder, out, nearest, shrink, port, which, print=print):
     finally:
         live.stop()
         looking.join(5.0)
-        live.source.close()
+        if not callable(live.source):
+            live.source.close()
         web.server_close()

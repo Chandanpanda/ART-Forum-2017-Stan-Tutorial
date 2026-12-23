@@ -12,15 +12,15 @@ watched while the board is held up, and three things are asked for in turn:
             the picture is divided into: a corner of the board in every part,
             and leaning each of the four ways again
 
-A picture is kept when it brings something that was missing AND the board is
-still.  A Pi camera reads its lines out one after another, and boards that
-crept by a pixel meanwhile left one walk in four over its budget, even with
-the adjustment told so; with a fifth of one, none.
+A picture is kept when it brings something that was missing and the board is
+being held, not still on its way there.  It need not rest on anything: bench.py
+solves for the motion of the hands, and the steadier they are, the fewer
+pictures it takes.
 
 Which camera is the left one is seen from the first pair: nearer things lie
-further to the left in the right camera's picture.  When a lens has been shown
-everything and bench.py is still not sure enough of it, it is asked for the
-round again.
+further to the left in the right camera's picture.  So is one that is mounted
+the other way up.  When a lens has been shown everything and bench.py is still
+not sure enough of it, it is asked for the round again.
 """
 import time
 
@@ -34,21 +34,28 @@ ACROSS, DOWN = 6, 4       # parts of the picture, square ones
 LEAN = np.radians(22.5)   # half way to the 45 degrees that tell most (Zhang 2000, fig. 6)
 LEANS = ("left", "right", "top", "bottom")       # the edge of the board that is nearer
 READOUT_US = 5e4          # first line to last, for a camera that does not say: the full-size Camera Module 2 takes 1/21 s
+HELD_PX = 2.0             # further than this in one read-out, going by the last look, and the board is on its way somewhere.  In hands that
+                          # sway by 2 mm, half of this takes half as long again to get through and is no better for it, and twice is no quicker
 
 
 class Guide:
     def __init__(self, folder, square, board=BOARD):
         """folder: where the pictures are kept, as `capture` keeps them, so that
         `bench` can be run on them again; square: m, one square of the print."""
-        self.folder, self.square, self.board = folder, square, board
-        self.obj = bench.flat(board, square)
-        self.obj -= self.obj.mean(0)
+        self.folder, self.board = folder, board
+        self.measured(square)
         self.seen, self.size, self.meta = {"L": [], "R": []}, None, {}
+        self.lens = {}                                         # side: what can be said of its lens by the pictures kept so far
         parts = {(i, j) for i in range(DOWN) for j in range(ACROSS)}
         self.round = {"both": set(LEANS), "L": parts | set(LEANS), "R": parts | set(LEANS)}
         self.todo = {k: set(v) for k, v in self.round.items()}
         self.last, self.readout_s = None, READOUT_US * 1e-6    # (when, asked for what, where the board was) at the last look
         self.word, self.why = "unseen", ""
+
+    def measured(self, square):
+        """The squares are of this size, m: what was said before was not so."""
+        self.square, self.obj = square, bench.flat(self.board, square)
+        self.obj -= self.obj.mean(0)
 
     @property
     def stage(self):
@@ -76,14 +83,17 @@ class Guide:
 
     def judge(self, c, now):
         """The corners of one pair, c: {side: corners, or None}, seen `now` s.
-        `word` is then: unseen; swapped, the cameras are the other way round;
-        far, it has to be closer; had, it brings nothing new; moving; or got,
-        and it is kept."""
+        `word` is then: unseen; turned, one camera is not the same way up as the
+        other; swapped, the right one is on the left; far, it has to be closer;
+        had, it brings nothing new; moving; or got, and it is kept."""
         stage, last, self.last = self.stage, self.last, None
         if any(q is None for q in c.values()):
             self.word = "unseen"
             return
-        if stage == "both" and np.median(c["R"][:, 0] - c["L"][:, 0]) > 0:
+        if stage == "both" and turned(*(c[s][self.board[0] - 1] - c[s][0] for s in "LR")):
+            self.word = "turned"
+            return
+        if stage == "both" and not self.kept and np.median(c["R"][:, 0] - c["L"][:, 0]) > 0:
             self.word = "swapped"
             return
         if stage != "both" and self.covers(c[stage]) < 1:
@@ -94,12 +104,13 @@ class Guide:
         new = self.todo[stage] & (nearer if stage == "both" else nearer | self.parts(c[stage]))
         if not new:
             self.word = "had"
-        elif last is None or last[1] != stage or max(creep(last[2][s], c[s], now - last[0], self.readout_s) for s in c) > bench.CREEP_PX:
+        elif last is None or last[1] != stage or max(creep(last[2][s], c[s], now - last[0], self.readout_s) for s in c) > HELD_PX:
             self.word = "moving"
         else:
             self.word = "got"
             for s in "LR":
                 self.seen[s].append(c.get(s))
+            self.lens = {}
             self.todo[stage] -= new
             if not self.todo[stage] and stage != "both":
                 self.sure()
@@ -119,9 +130,10 @@ class Guide:
     def lean(self, c, side):
         """rad, (across, down): how far the board leans as the camera sees it,
         the way it faces against the way to it."""
-        seen = [q for q in self.seen[side] if q is not None] + [c]
-        q = bench.simplest(seen, self.obj, self.size) if len(seen) > 2 else bench.nominal(self.size)
-        r, t = bench.where(self.obj, c, q)
+        if side not in self.lens:
+            seen = [q for q in self.seen[side] if q is not None]
+            self.lens[side] = bench.simplest(seen, self.obj, self.size) if len(seen) > 2 else bench.nominal(self.size)
+        r, t = bench.where(self.obj, c, self.lens[side])
         n = cv2.Rodrigues(r)[0][:, 2]
         n = n * np.sign(n @ t)                                 # out of its back
         return [np.arctan2(n[k], n[2]) - np.arctan2(t[k], t[2]) for k in (0, 1)]
@@ -143,12 +155,17 @@ class Guide:
             if px > bench.ENOUGH_PX:
                 self.todo[side] = set(self.round[side])
                 self.why = "The %s lens is not known well enough yet: to %.2f px, and %.1f is needed.  Go round once more, %s." % (
-                    ("left", "right")[k], px, bench.ENOUGH_PX, "closer and leaning more" if a.noise < 2 * bench.CORNER_PX else
-                    "with the board on something stiffer, resting against something, in better light")
+                    ("left", "right")[k], px, bench.ENOUGH_PX, "closer and leaning more" if a.fit < 2 * bench.CORNER_PX else "in better light")
 
     def rig(self, baseline=None, name="stereo", say=lambda s: None):
         """The calibration, once there is nothing left to ask for."""
         return bench.as_told(bench.from_corners(self.seen, self.size, self.board, self.square, baseline, name, say), self.meta)
+
+
+def turned(a, b):
+    """Is the board's first row, as one camera sees it and as the other does,
+    more than half a quarter turn apart?"""
+    return a @ b < np.cos(np.pi / 4) * np.linalg.norm(a) * np.linalg.norm(b)
 
 
 def leans(by):

@@ -174,5 +174,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except ValueError as e:                      # said in words by whoever raised it
+    except (ValueError, RuntimeError) as e:      # said in words by whoever raised it
         sys.exit("cannot do that: %s" % e)

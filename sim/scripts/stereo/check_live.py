@@ -22,13 +22,16 @@ and live.py's page against a browser.
       wrong said in words, and rest when nobody is looking
   10  the walk at the press of a button, from the warning to a calibration
       that is right.  Must fail: pressing it and standing still
-  11  the right camera is told the left one's exposure (on a stand-in for
-      Picamera2: it says nothing about real ones)
+  11  the right camera is told the left one's exposure, one that can focus is
+      set to far away, and what is wrong with them is said on the page (on a
+      stand-in for Picamera2: it says nothing about real ones)
   12  the page, in a browser the size of a phone, where there is one
   13  from nothing: no calibration, cameras plugged in the wrong way round, and
       someone holding a bent board up as they are told: first the board, then
-      ranges, then walking, and then it is right
-  14  the same page in that browser, from the board to the ranges
+      ranges, then walking, and then it is right.  A misread rule costs no
+      picture
+  14  the same page in that browser, from the board to the ranges, with one
+      camera upside down at first and the rule misread twice
 
 --look DIR keeps that browser's screenshots.
 """
@@ -242,11 +245,12 @@ class Someone:
     holds the board up as the guide asks, each time for three looks, and then
     takes the camera outside."""
 
-    def __init__(self, views, outside, every_s=0.03, slow=3):
+    def __init__(self, views, outside, every_s=0.03, slow=3, tipped=0):
         """views: [(stage, (left picture, right picture))]; outside: what they
         look at from then on; slow: how many looks it takes them to see what
-        each new stage asks for, and to try it the first time."""
-        self.views, self.outside, self.every_s, self.slow = list(views), outside, every_s, slow
+        each new stage asks for, and to try it the first time; tipped: for how
+        many of the guide's first looks one camera is upside down."""
+        self.views, self.outside, self.every_s, self.slow, self.tipped = list(views), outside, every_s, slow, tipped
         self.crossed, self.now, self.left, self.going, self.live = True, None, 0, False, None
 
     def swap(self):
@@ -259,7 +263,7 @@ class Someone:
         if not self.live.bench:
             return self.outside.pair()
         time.sleep(self.every_s)
-        stage = self.live.guide.stage if self.live.guide else "both"
+        stage = self.live.guide and self.live.guide.stage or "both"
         if self.now and self.now[0] != stage and not self.going:
             self.going, self.left = True, self.slow                       # they are still where the last stage wanted them
         if not self.now or self.live.guide and self.left <= 0:
@@ -268,6 +272,8 @@ class Someone:
             self.views.remove(self.now)
         self.left -= 1
         two = self.now[1][::-1] if self.crossed else self.now[1]
+        if self.live.guide and self.tipped:
+            self.tipped, self.left, two = self.tipped - 1, self.slow, (two[0], two[1][::-1, ::-1].copy())
         return (*two, dict(t=time.time(), sensor="imx219", cameras=(0, 1) if self.crossed else (1, 0)))
 
     def close(self):
@@ -398,9 +404,15 @@ def from_nothing(ps, at, truth, built, views):
               "%s %s" % (s["bench"], s["size"]))
         no = [a.post("bench", square=3300, apart=950), a.post("bench", square=33, apart=9.5)]
         check("from nothing: measures that cannot be right are not taken (13)", all(no) and a.get(after=a.get()["id"])["bench"]["state"] == "ask", str(no))
-        a.post("bench", square=1e3 * SQUARE, apart=1e3 * BASELINE)
+        a.post("bench", square=1e3 * SQUARE, apart=1e2 * BASELINE)                  # read off the side of the rule that has centimetres
         told = []
-        t = a.until(lambda t: "bench" not in t or told.append(t["bench"]))
+        b = a.until(lambda t: told.append(t["bench"]) or t["bench"]["state"] == "ask" and t["bench"].get("why"))["bench"]
+        taken = lambda: sum(len(os.listdir(at("first/boards/" + d))) for d in os.listdir(at("first/boards")))
+        n = taken()
+        a.post("bench", square=1e3 * SQUARE, apart=1e3 * BASELINE)
+        t = a.until(lambda t: "bench" not in t)
+        check("from nothing: the rule read in centimetres: the board knows better, and put right the same pictures will do (13)",
+              "rule says 95 mm" in b["why"] and taken() == n, "%s; %d files, then %d" % (b["why"], n, taken()))
         said = [b for b in told if b["state"] == "showing"]
         stages, words = [b["asked"] for b in said], {b["word"] for b in said}
         kept = [b["kept"] for b in said]
@@ -433,9 +445,12 @@ def from_nothing(ps, at, truth, built, views):
 
 
 # ================================================================ THE CAMERAS
-def stand_in(log):
+def stand_in(log, found=(2,), model="imx219", old=False):
     """Modules with the names capture.py imports from Picamera2 and libcamera,
-    and cameras that note what they are told."""
+    and cameras that note what they are told.  found: how many there are, each
+    time that is asked, and from then on; old: before SyncMode."""
+    found = list(found)
+
     class Request:
         def __init__(self, cam, t):
             self.cam, self.t = cam, t
@@ -452,16 +467,19 @@ def stand_in(log):
 
     class Picamera2:
         sensor_resolution = (3280, 2464)
-        camera_controls = {"SyncMode": None, "FrameDurationLimits": (23895, 11767556, None)}
+        camera_controls = dict({} if old else {"SyncMode": None}, FrameDurationLimits=(23895, 11767556, None), **{"LensPosition": None} if model == "imx708" else {})
+        open, begun = set(), []
 
         def __init__(self, k):
             self.k, self.exposure = k, 5000
+            self.open.add(k)
 
         @staticmethod
         def global_camera_info():
-            return [dict(Model="imx219"), dict(Model="imx219")]
+            return [dict(Model=model)] * (found.pop(0) if len(found) > 1 else found[0])
 
         def create_still_configuration(self, main, buffer_count, controls):
+            self.begun.append(controls)
             return main
 
         def configure(self, c):
@@ -470,7 +488,8 @@ def stand_in(log):
         def start(self):
             pass
 
-        stop = start
+        def close(self):
+            self.open.remove(self.k)
 
         def capture_sync_request(self, wait):
             return Request(self, 0)
@@ -489,11 +508,13 @@ def stand_in(log):
             log.append((self.k, c))
 
     enum = types.SimpleNamespace(Server=1, Client=2)
-    controls = types.SimpleNamespace(rpi=types.SimpleNamespace(SyncModeEnum=enum), AeExposureModeEnum=types.SimpleNamespace(Short=1))
+    controls = types.SimpleNamespace(rpi=types.SimpleNamespace(SyncModeEnum=enum), AeExposureModeEnum=types.SimpleNamespace(Short=1),
+                                     AfModeEnum=types.SimpleNamespace(Manual="by hand"))
     return {"picamera2": types.SimpleNamespace(Picamera2=Picamera2), "libcamera": types.SimpleNamespace(controls=controls)}
 
 
-def the_cameras():
+def the_cameras(at):
+    """11"""
     from stereo.field import capture
     told = {}
     for hold in (True, False):
@@ -522,6 +543,34 @@ def the_cameras():
           str(told[True]))
     check("cameras: looking about, the left is left to find it and the right is told each time (11)",
           told[False][0] == [(1, 5000, False), (1, 5100, False), (1, 5200, False), (1, 5300, False)] and told[False][2] == 5300, str(told[False]))
+
+    focus = {}
+    for model in ("imx219", "imx708"):
+        them = stand_in([], model=model)
+        sys.modules.update(them)
+        capture.Cameras(shrink=2, settle_s=0.0).close()
+        focus[model] = [(c.get("AfMode"), c.get("LensPosition")) for c in them["picamera2"].Picamera2.begun]
+    check("cameras: one that can focus is set to far away, and one that cannot is not asked to (11)",
+          focus == dict(imx219=[(None, None)] * 2, imx708=[("by hand", 0.0)] * 2), str(focus))
+    them = stand_in([], old=True)
+    sys.modules.update(them)
+    try:
+        said = str(capture.Cameras(settle_s=0.0))
+    except RuntimeError as e:
+        said = str(e)
+    check("cameras: when they cannot be started they are let go of (11)", "update" in said and not them["picamera2"].Picamera2.open, said)
+
+    sys.modules.update(stand_in([], found=(1, 1, 2)))
+    a = Asking(at("none/rig.json"), [], someone=lambda: capture.Cameras(shrink=2, settle_s=0.0, hold=False))
+    try:
+        s = a.get()
+        t = a.until(lambda t: "jpg" in t, 20.0)
+        check("cameras: with one of them missing the page is there, and says so until it is not (11)",
+              s["trouble"].startswith("1 of the two cameras found") and not t["trouble"] and t["bench"]["state"] == "ask", s["trouble"])
+    finally:
+        a.close()
+    for name in ("picamera2", "libcamera"):
+        del sys.modules[name]
 
 
 def in_a_browser(script, a, keep):
@@ -555,13 +604,15 @@ def the_page(ps, at, views, keep):
           g.get("zoom") == ["4×"] and g.get("pinch", 0) > 1.5 and g.get("held", 99) < 2.0, str({k: g.get(k) for k in ("zoom", "pinch", "held")}))
     check("browser: nothing sticks out sideways, upright or on its side (12)", g.get("spill") == [0, 0], str(g.get("spill")))
 
-    g, wrong = in_a_browser("live_board.js", Asking(at("second/rig.json"), ps, someone=Someone(views, live.Folder(ps, 0.3), 0.15, 14)), keep)
+    g, wrong = in_a_browser("live_board.js", Asking(at("second/rig.json"), ps, someone=Someone(views, live.Folder(ps, 0.3), 0.15, 14, 14)), keep)
     check("browser: with no calibration it opens on the board, and does not start without its measures (14)",
           g.get("errors") == [] and g.get("square") == "33" and "millimetres" in g.get("refused", ""), "%s %s" % ({k: g.get(k) for k in ("errors", "square", "refused")}, wrong))
     said = g.get("said", [])
     check("browser: it says what to do as it goes, aloud too, and beeps for every picture (14)",
-          all(any(w in q for q in said) for w in ("on your right", "on your left", "dark", "Lean it", "Got it", "That is all")) and "on your right" in " ".join(g.get("aloud", []))
+          all(any(w in q for q in said) for w in ("upside down", "on your right", "on your left", "dark", "Lean it", "Got it", "That is all")) and "on your right" in " ".join(g.get("aloud", []))
           and g.get("beeps", 0) > 12, "%s; aloud %s; %s beeps" % (said, g.get("aloud"), g.get("beeps")))
+    check("browser: measures the board does not agree with, and each time why, the latest one (14)",
+          ["rule says %d mm" % mm in q for mm, q in zip((95, 850), g.get("blamed", []))] == [True, True], str(g.get("blamed")))
     check("browser: and goes on to the ranges by itself (14)", g.get("middle", "").replace(",", "").startswith("1") and "roughly right" in g.get("notes", ""),
           "%s; %s" % (g.get("middle"), g.get("notes")))
     check("browser: with nothing sticking out sideways on the way (14)", set(g.get("spill", [1])) == {0}, str(g.get("spill")))
@@ -709,7 +760,7 @@ def main():
     ps = pairs.load(at("walk"))
     the_server(ps, at, truth)
     the_walk(ps, at, truth)
-    the_cameras()
+    the_cameras(at)
     rng = np.random.default_rng(SEED)
     poses = [p for _ in range(2) for p in held_up(built, rng, corners(BOW))[1]]                      # the second lot in case it wants more
     views = [(p[0], v) for p, v in zip(poses, parallel(sheet_shot, [(built, *p, BOW, 500 + k, None) for k, p in enumerate(poses)]))]
